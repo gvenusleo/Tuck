@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	"liuyu.xin/tuck/internal/config"
 )
 
 type session struct {
@@ -49,6 +50,14 @@ func (a *app) sessionIndex(id uint64) int {
 	return slices.IndexFunc(a.sessions, func(s *session) bool { return s.id == id })
 }
 
+func terminalFont(c config.Config) terminal.Font {
+	family := c.Font
+	if family != config.SystemFont {
+		family += ", " + config.SystemFont
+	}
+	return terminal.Font{Family: family, Size: float32(c.FontSize)}
+}
+
 func (a *app) newSession() {
 	if a.quitting {
 		return
@@ -62,7 +71,7 @@ func (a *app) newSession() {
 	term, err := terminal.New(terminal.Options{
 		// 纵向不留白，文字紧贴标签栏；横向与插件默认值一致，和标签文字左对齐。
 		Padding:          terminal.Padding{X: terminalPaddingX, Y: terminalPaddingY},
-		Font:             terminal.Font{Family: a.config.Font, Size: float32(a.config.FontSize)},
+		Font:             terminalFont(a.config),
 		Theme:            a.theme,
 		ShellIntegration: true,
 		OnTitle: func(title string) {

@@ -30,7 +30,13 @@ func (p *preferences) view(c *ui.Context) {
 					ui.Combobox(c.Key("theme"), &p.draft.Theme, p.themes).Width(pickerWidth).OnChange(p.save)
 				})
 				ui.Field(c, "终端字体", func() {
-					ui.Combobox(c.Key("font"), &p.draft.Font, p.fonts).Width(pickerWidth).OnChange(p.save)
+					ui.Combobox(c.Key("font"), &p.fontChoice, p.fonts).Width(pickerWidth).OnChange(func() {
+						p.draft.Font = p.fontChoice
+						if p.fontChoice == systemFontLabel {
+							p.draft.Font = config.SystemFont
+						}
+						p.save()
+					})
 				})
 				ui.Field(c, "终端字号", func() {
 					ui.NumberInput(c.Key("font-size"), &p.draft.FontSize, config.MinFontSize, config.MaxFontSize, 1).
@@ -70,6 +76,8 @@ func (p *preferences) view(c *ui.Context) {
 			ui.Text(c, p.errorText).TextColor(c.Theme().Danger).Wrap()
 		case p.loading:
 			ui.Text(c, "正在加载设置…").TextColor(c.Theme().TextMuted)
+		case p.tab == 0 && p.missingFont():
+			ui.Text(c, "找不到所选字体，当前使用系统等宽字体。").TextColor(c.Theme().TextMuted).Wrap()
 		}
 	})
 }

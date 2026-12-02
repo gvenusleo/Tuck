@@ -3,6 +3,7 @@ package app
 import (
 	"io"
 	"net"
+	"runtime"
 	"testing"
 	"time"
 
@@ -10,6 +11,22 @@ import (
 	"github.com/egoist/mygo/ui"
 	"liuyu.xin/tuck/internal/config"
 )
+
+func TestTerminalFontFallback(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("checks Core Text font resolution")
+	}
+	c := config.Default()
+	c.Font = "Tuck Test Missing Font 982b6f"
+	font := terminalFont(c)
+	fallback := ui.Shape("Wi", ui.Font{Family: font.Family, Size: font.Size})
+	system := ui.Shape("Wi", ui.Font{Family: "monospace", Size: float32(c.FontSize)})
+	if len(fallback) != 2 || len(system) != 2 || fallback[0].Advance <= 0 ||
+		fallback[0].Advance != system[0].Advance || fallback[1].Advance != system[1].Advance ||
+		fallback[0].Advance != fallback[1].Advance {
+		t.Fatalf("missing font glyphs = %v; want system monospace advances from %v", fallback, system)
+	}
+}
 
 func TestSessionLifecycle(t *testing.T) {
 	a := &app{sessions: []*session{{id: 1}, {id: 2}, {id: 3}, {id: 4}}, activeID: 2}

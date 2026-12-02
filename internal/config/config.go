@@ -13,6 +13,7 @@ import (
 const (
 	MinFontSize = 8
 	MaxFontSize = 48
+	SystemFont  = "monospace"
 	TabsTop     = "top"
 	TabsBottom  = "bottom"
 )
@@ -29,7 +30,7 @@ type Config struct {
 func Default() Config {
 	return Config{
 		Theme:       "Ghostty Default Style Dark",
-		Font:        "JetBrainsMono Nerd Font",
+		Font:        SystemFont,
 		FontSize:    12,
 		Width:       720,
 		Height:      420,

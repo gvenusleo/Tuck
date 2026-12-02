@@ -29,14 +29,19 @@ func TestPath(t *testing.T) {
 }
 
 func TestLoad(t *testing.T) {
+	defaults := Default()
+	defaults.Font = "monospace"
+	existing := defaults
+	existing.Font = "JetBrainsMono Nerd Font"
 	for _, tc := range []struct {
 		name string
 		data string
 		want Config
 		fail bool
 	}{
-		{"missing", "", Default(), false},
-		{"partial", `{"terminal_font_size": 16}`, Config{Theme: Default().Theme, Font: Default().Font, FontSize: 16, Width: 720, Height: 420, TabPosition: TabsTop}, false},
+		{"missing", "", defaults, false},
+		{"partial", `{"terminal_font_size": 16}`, Config{Theme: defaults.Theme, Font: defaults.Font, FontSize: 16, Width: 720, Height: 420, TabPosition: TabsTop}, false},
+		{"saved font", `{"terminal_font": "JetBrainsMono Nerd Font"}`, existing, false},
 		{"invalid tab position", `{"terminal_tab_position": "left"}`, Default(), true},
 		{"malformed", `{"terminal_theme":`, Default(), true},
 		{"empty theme", `{"terminal_theme": ""}`, Default(), true},

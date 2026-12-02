@@ -3,6 +3,7 @@ package app
 import (
 	"math"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo"
@@ -11,11 +12,9 @@ import (
 )
 
 func TestPreferences(t *testing.T) {
-	p := preferences{
-		draft:  config.Default(),
-		themes: []string{config.Default().Theme, "Catppuccin Latte"},
-		fonts:  []string{config.Default().Font, "Menlo"},
-	}
+	p := preferences{themes: []string{config.Default().Theme, "Catppuccin Latte"}}
+	p.resetDraft(config.Default())
+	p.fonts, p.installedFonts = fontChoices([]ui.FontFamily{{Name: "Menlo", Monospaced: true}})
 	changes, loginChanges := 0, 0
 	p.save = func() { changes++ }
 	p.setOpenAtLogin = func() { loginChanges++ }
@@ -64,25 +63,63 @@ func TestPreferences(t *testing.T) {
 	}
 }
 
+func TestPreferencesMissingFont(t *testing.T) {
+	c := config.Default()
+	c.Font = "JetBrainsMono Nerd Font"
+	p := preferences{}
+	p.resetDraft(c)
+	saved := c
+	p.save = func() { saved = p.draft }
+	tt := ui.NewTester(p.view, settingsWidth, settingsHeight)
+	const warning = "找不到所选字体，当前使用系统等宽字体。"
+	if tt.HasText(warning) {
+		t.Fatal("showed a missing font warning before loading fonts")
+	}
+	p.fonts, p.installedFonts = fontChoices([]ui.FontFamily{
+		{Name: "Monaco", Monospaced: true},
+		{Name: "Helvetica"},
+		{Name: "Menlo", Monospaced: true},
+	})
+	tt.Frame()
+	if want := []string{systemFontLabel, "Menlo", "Monaco"}; !slices.Equal(p.fonts, want) {
+		t.Fatalf("font choices = %v; want %v", p.fonts, want)
+	}
+	if !tt.HasText(warning) || p.draft.Font != c.Font || p.fontChoice != c.Font || saved != c {
+		t.Fatal("missing font did not show a warning and preserve the configured value")
+	}
+	if err := tt.Click("终端字体"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type(systemFontLabel)
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyEnter)
+	if saved.Font != "monospace" || p.fontChoice != systemFontLabel || tt.HasText(warning) {
+		t.Fatalf("system font selection saved %q, displays %q; texts: %v", saved.Font, p.fontChoice, tt.Texts())
+	}
+}
+
 func TestPreferencesSaveFailure(t *testing.T) {
 	for _, field := range []struct{ label, value, original string }{
 		{"终端主题", "Catppuccin Latte", config.Default().Theme},
+		{"终端字体", "Menlo", systemFontLabel},
 		{"面板宽度（DIP）", "1000", "720"},
 	} {
 		t.Run(field.label, func(t *testing.T) {
 			a := &app{config: config.Default()}
 			a.prefs = preferences{
-				draft:  a.config,
 				themes: []string{a.config.Theme, "Catppuccin Latte"},
+				fonts:  []string{systemFontLabel, "Menlo"},
 				save:   func() { a.prefs.busy = true },
 			}
+			a.prefs.resetDraft(a.config)
 			tt := ui.NewTester(a.prefs.view, settingsWidth, settingsHeight)
 			if err := tt.Click(field.label); err != nil {
 				t.Fatal(err)
 			}
 			tt.Key(ui.Cmd, ui.KeyA)
 			tt.Type(field.value)
-			if field.label == "终端主题" {
+			if field.label == "终端主题" || field.label == "终端字体" {
 				tt.Key(0, ui.KeyDown)
 				tt.Key(0, ui.KeyEnter)
 			}

@@ -3,6 +3,7 @@ package app
 import (
 	"log"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
@@ -11,8 +12,9 @@ import (
 )
 
 const (
-	settingsWidth  = 520
-	settingsHeight = 400
+	settingsWidth   = 520
+	settingsHeight  = 400
+	systemFontLabel = "系统等宽字体"
 )
 
 type preferences struct {
@@ -25,6 +27,8 @@ type preferences struct {
 	pendingSave    bool
 	themes         []string
 	fonts          []string
+	fontChoice     string
+	installedFonts map[string]bool
 	openAtLogin    bool
 	loading        bool
 	busy           bool
@@ -54,8 +58,7 @@ func (a *app) loadConfig() error {
 			return err
 		}
 	}
-	a.prefs.draft = a.config
-	a.prefs.tabPosition = tabPositionIndex(a.config.TabPosition)
+	a.prefs.resetDraft(a.config)
 	a.prefs.save = a.savePreferences
 	a.prefs.setOpenAtLogin = a.setOpenAtLogin
 	return nil
@@ -95,21 +98,55 @@ func (a *app) showSettings() {
 		a.prefs.loading = true
 		go func() {
 			themes := terminal.GhosttyThemes()
-			fonts := []string{config.Default().Font}
-			for _, f := range ui.FontFamilies() {
-				if f.Monospaced {
-					fonts = append(fonts, f.Name)
-				}
-			}
-			slices.Sort(fonts)
-			fonts = slices.Compact(fonts)
+			fonts, installed := fontChoices(ui.FontFamilies())
 			mygo.RunOnMain(func() {
 				a.prefs.themes, a.prefs.fonts = themes, fonts
+				a.prefs.installedFonts = installed
 				a.prefs.loading = false
 				a.invalidateSettings()
 			})
 		}()
 	}
+}
+
+func fontChoices(families []ui.FontFamily) ([]string, map[string]bool) {
+	options := []string{systemFontLabel}
+	installed := make(map[string]bool, len(families))
+	for _, f := range families {
+		installed[strings.ToLower(f.Name)] = true
+		if f.Monospaced {
+			options = append(options, f.Name)
+		}
+	}
+	slices.Sort(options[1:])
+	return options, installed
+}
+
+func (p *preferences) resetDraft(c config.Config) {
+	p.draft = c
+	p.tabPosition = tabPositionIndex(c.TabPosition)
+	p.fontChoice = c.Font
+	if c.Font == config.SystemFont {
+		p.fontChoice = systemFontLabel
+	}
+}
+
+func (p *preferences) missingFont() bool {
+	if p.installedFonts == nil {
+		return false
+	}
+	// MyGo 接受用逗号分隔的字体族列表，也支持系统字体别名。
+	for name := range strings.SplitSeq(p.draft.Font, ",") {
+		name = strings.ToLower(strings.Trim(strings.TrimSpace(name), `"'`))
+		switch name {
+		case config.SystemFont, "ui-monospace", "system-ui", "ui-sans-serif", "-apple-system", "blinkmacsystemfont", "sans-serif", "serif", "ui-serif":
+			return false
+		}
+		if p.installedFonts[name] {
+			return false
+		}
+	}
+	return true
 }
 
 // tabPositionIndex 与 tabPositionFor 在配置与分段控件之间转换：配置保存
@@ -165,8 +202,7 @@ func (a *app) savePreferences() {
 func (a *app) finishPreferencesSave(next config.Config, theme *terminal.Theme, err error) {
 	a.prefs.busy = false
 	if err != nil {
-		a.prefs.draft = a.config
-		a.prefs.tabPosition = tabPositionIndex(a.config.TabPosition)
+		a.prefs.resetDraft(a.config)
 		a.prefs.pendingSave = false
 		// 重建表单，清除原生输入框持有的未保存文字。
 		a.prefs.formRevision++
@@ -177,7 +213,7 @@ func (a *app) finishPreferencesSave(next config.Config, theme *terminal.Theme, e
 		a.config, a.theme = next, theme
 		for _, s := range a.sessions {
 			if next.Font != previous.Font || next.FontSize != previous.FontSize {
-				s.term.SetFont(terminal.Font{Family: next.Font, Size: float32(next.FontSize)})
+				s.term.SetFont(terminalFont(next))
 			}
 			if next.Theme != previous.Theme {
 				s.term.SetTheme(theme, nil)
