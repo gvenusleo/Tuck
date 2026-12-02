@@ -17,6 +17,10 @@ description = "安装 macOS App"
 depends = ["build"]
 run = "rm -rf /Applications/Tuck.app && ditto build/darwin-arm64/Tuck.app /Applications/Tuck.app"
 
+[tasks.skills]
+description = "更新 Agent Skills"
+run = "npx skills update -p -y && go tool mygo install-skills"
+
 [tasks.fmt]
 description = "gofmt 格式化"
 run = "gofmt -w ."
