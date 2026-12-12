@@ -2,94 +2,130 @@ package app
 
 import (
 	"fmt"
+	"slices"
+	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// tabKey 是标签的界面身份，与会话 ID 区分开，避免两类元素共用同一个 Key。
-type tabKey struct{ sessionID uint64 }
+var (
+	tabListStyle = s.Of(s.Direction(s.Horizontal), s.Overflow(s.ScrollX),
+		s.Width(s.Fill), s.Height(22), s.NoShrink(true))
+	tabStyle = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Height(22),
+		s.MinWidth(80), s.MaxWidth(180), s.Padding(0, 6))
+	tabTextStyle = s.Of(s.SingleLine(true), s.FontSize(11), s.TextAlign(s.Center),
+		s.Grow(1), s.MinWidth(0))
+)
 
-// tabItem 是一帧构建标签栏所需的会话快照。菜单动作可能在构建期间结束会话，
-// 先取快照，遍历就不会读到被移除的项。
-type tabItem struct {
-	id      uint64
-	name    string
-	tooltip string
+// 插件清空目录以及清空后重报同一目录时不会触发 OnDirChange。
+// 仅在标签栏挂载期间核对插件状态，收起面板或只剩一个会话即停止。
+func (a *app) followDirectories() {
+	c := ui.Current()
+	ui.WatchFunc(a.sessions.Get, func(sessions, _ []*session) {
+		var cancel func()
+		var refresh func()
+		refresh = func() {
+			for _, sess := range sessions {
+				sess.refreshName()
+			}
+			cancel = c.After(time.Second, refresh)
+		}
+		refresh()
+		ui.OnCleanup(func() { cancel() })
+	}, nil)
 }
 
-func (a *app) tabBar(c *ui.Context) {
-	items := make([]tabItem, len(a.sessions))
-	for i, s := range a.sessions {
-		items[i].id = s.id
-		items[i].name, items[i].tooltip = s.name(i)
+func (a *app) tabBar() {
+	c := ui.Current()
+	// 背景、文字和选中态从终端主题取色，避免与终端产生色块分割。
+	colors := func() (background, foreground s.Color) {
+		if theme := a.theme.Get(); theme != nil {
+			return theme.Background, theme.Foreground
+		}
+		t := c.Theme()
+		return t.Background, t.Text
 	}
-	background, foreground := c.Theme().Background, c.Theme().Text
-	if a.theme != nil {
-		background, foreground = a.theme.Background, a.theme.Foreground
-	}
-	selected := a.sessionIndex(a.activeID)
-	ui.ScrollHorizontal(c.Key("tab-scroll")).FillWidth().Height(22).Shrink(0).
-		Background(background).Scrollbars(false).TrackScroll(&a.tabScroll).
-		ContextMenu(func(m *ui.Menu) { a.sessionMenu(m, a.activeID) }).Children(func() {
-		keepTabFocus := a.tabList.FocusWithin(c)
-		tabs := ui.TabsBase(c.Key("tabs"), &selected, len(items))
-		tabs.List.Bind(&a.tabList).KeepFocus().Label("终端标签页").Children(func() {
-			for i, item := range items {
-				c.Key(tabKey{item.id})
-				tab := tabs.Tab(i).Height(22).MinWidth(80).MaxWidth(180).
-					Padding(0, 6).AlignItems(ui.Center).Label(item.name).Tooltip(item.tooltip)
-				text := background.Mix(foreground, 0.82)
-				if i == selected {
-					tab.Background(background.Mix(foreground, 0.08))
-					text = foreground
-					if a.revealTab {
-						tab.ScrollIntoView()
-						a.revealTab = false
-					}
-				} else if tab.Hovered() {
-					tab.Background(background.Mix(foreground, 0.04))
-				}
-				tab.ContextMenu(func(m *ui.Menu) { a.sessionMenu(m, item.id) }).Children(func() {
-					ui.Text(c, item.name).SingleLine().Ellipsis("…").FontSize(11).
-						TextColor(text).TextAlign(ui.Center).Grow(1).MinWidth(0)
-				})
-			}
-		})
-		tabs.List.OnChange(func() {
-			if selected >= 0 && selected < len(a.sessions) {
-				a.selectSession(a.sessions[selected].id)
+	a.followDirectories()
+	selected := ui.NewSignal(-1)
+	tabs := ui.TabsBase(selected)
+	items := make(map[uint64]ui.Element)
+	tabs.List.KeepFocus().Label("终端标签页").Scrollbars(false).
+		Style(tabListStyle, s.Background(func() s.Color {
+			background, _ := colors()
+			return background
+		})).
+		ContextMenu(func(m *ui.Menu) { a.sessionMenu(m, a.activeID.Peek()) }).
+		OnChange(func() {
+			sessions := a.sessions.Peek()
+			if i := selected.Peek(); i >= 0 && i < len(sessions) {
+				// 标签栏通过键盘获得焦点时保留原生导航，不把焦点移回终端。
+				keepTabFocus := tabs.List.FocusWithin()
+				a.selectSession(sessions[i].id)
 				if keepTabFocus {
-					a.focusID = 0
+					a.focusID.Set(0)
 				}
 			}
+		}).
+		Children(func() {
+			ui.For(a.sessions, func(sess *session) uint64 { return sess.id }, func(sess *session) {
+				items[sess.id] = a.tab(tabs, sess, colors)
+				ui.OnCleanup(func() { delete(items, sess.id) })
+			})
 		})
+	// 标题更新可能早于布局。跟随实际尺寸变化，手动滚动时保留滚动位置。
+	ui.WatchFunc(func() uint64 {
+		for _, sess := range a.sessions.Get() {
+			items[sess.id].Size().Get()
+			sess.caption.Get()
+		}
+		return a.activeID.Get()
+	}, func(id, _ uint64) {
+		selected.Set(a.sessionIndex(id))
+		items[id].ScrollIntoView(ui.ScrollIntoViewOptions{})
+	}, nil)
+}
+
+func (a *app) tab(tabs *ui.TabsParts, sess *session, colors func() (s.Color, s.Color)) ui.Element {
+	name := ui.NewMemo(func() tabName {
+		n := sess.caption.Get()
+		if n.label == "" {
+			return n.at(slices.Index(a.sessions.Get(), sess))
+		}
+		return n
 	})
+	label := func() string { return name.Get().label }
+	tooltip := func() string { return name.Get().tooltip }
+	tab := tabs.Tab().Label(label).Tooltip(tooltip).Style(tabStyle, s.Dynamic(func() s.Attr {
+		background, foreground := colors()
+		return s.Of(
+			s.TextColor(background.Mix(foreground, 0.82)),
+			s.Hover(s.Background(background.Mix(foreground, 0.04))),
+			s.Checked(s.Background(background.Mix(foreground, 0.08)), s.TextColor(foreground)),
+		)
+	})).ContextMenu(func(m *ui.Menu) { a.sessionMenu(m, sess.id) })
+	tab.Children(func() { ui.Text(label).Style(tabTextStyle) })
+	return tab
 }
 
 func (a *app) sessionMenu(m *ui.Menu, target uint64) {
-	if m.Item("新建标签页").Shortcut(ui.Cmd, ui.KeyT).Chosen() {
-		a.newSession()
-	}
-	if m.Item("关闭标签页").Shortcut(ui.Cmd, ui.KeyW).Disabled(a.sessionIndex(target) < 0).Chosen() {
-		a.closeSession(target)
-	}
-	if m.Item("上一个标签页").Shortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft).Disabled(len(a.sessions) < 2).Chosen() {
-		a.stepSession(-1)
-	}
-	if m.Item("下一个标签页").Shortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight).Disabled(len(a.sessions) < 2).Chosen() {
-		a.stepSession(1)
-	}
+	sessions := a.sessions.Peek()
+	m.Item("新建标签页").Shortcut(ui.Cmd, ui.KeyT).OnClick(a.newSession)
+	m.Item("关闭标签页").Shortcut(ui.Cmd, ui.KeyW).Disabled(a.sessionIndex(target) < 0).
+		OnClick(func() { a.closeSession(target) })
+	m.Item("上一个标签页").Shortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft).Disabled(len(sessions) < 2).
+		OnClick(func() { a.stepSession(-1) })
+	m.Item("下一个标签页").Shortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight).Disabled(len(sessions) < 2).
+		OnClick(func() { a.stepSession(1) })
 	m.Separator()
-	for i, s := range a.sessions {
-		name, _ := s.name(i)
-		item := m.Item(fmt.Sprintf("%d  %s", i+1, name)).Checked(s.id == a.activeID)
+	for i, sess := range sessions {
+		name := sess.caption.Peek().at(i).label
+		item := m.Item(fmt.Sprintf("%d  %s", i+1, name)).Checked(sess.id == a.activeID.Peek())
 		if i < 8 {
 			item.Shortcut(ui.Cmd, ui.Key1+ui.Key(i))
-		} else if i == len(a.sessions)-1 {
+		} else if i == len(sessions)-1 {
 			item.Shortcut(ui.Cmd, ui.Key9)
 		}
-		if item.Chosen() {
-			a.selectSession(s.id)
-		}
+		item.OnClick(func() { a.selectSession(sess.id) })
 	}
 }

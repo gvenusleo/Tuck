@@ -71,7 +71,7 @@ func (a *app) closeFromMenu(w *mygo.Window) {
 		w = a.panel
 	}
 	if w != nil && w == a.panel {
-		a.closeSession(a.activeID)
+		a.closeSession(a.activeID.Peek())
 	} else if w != nil {
 		w.Close()
 	}
@@ -89,14 +89,13 @@ func (a *app) show() {
 	if a.quitting || a.tray == nil || a.panel != nil {
 		return
 	}
-	if len(a.sessions) == 0 {
+	if len(a.sessions.Peek()) == 0 {
 		a.newSession()
-		if len(a.sessions) == 0 {
+		if len(a.sessions.Peek()) == 0 {
 			return
 		}
 	}
-	a.focusID = a.activeID
-	a.revealTab = true
+	a.focusID.Set(a.activeID.Peek())
 	anchor := a.tray.Bounds()
 	display := mygo.Screen.DisplayNearestPoint(mygo.Point{
 		X: anchor.X + anchor.Width/2,
@@ -105,7 +104,7 @@ func (a *app) show() {
 	if anchor.Width == 0 || anchor.Height == 0 {
 		display = mygo.Screen.PrimaryDisplay()
 	}
-	width, height := panelSize(a.config, display.WorkArea)
+	width, height := panelSize(a.config.Peek(), display.WorkArea)
 	panel := mygo.NewFlyout(mygo.FlyoutOptions{
 		Tray:      a.tray,
 		Placement: mygo.PlacementBottom,
