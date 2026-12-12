@@ -3,6 +3,7 @@ package app
 import (
 	"log"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -22,7 +23,7 @@ type preferences struct {
 	tab            *ui.Signal[int]
 	theme          *ui.Signal[string]
 	fontChoice     *ui.Signal[string]
-	fontSize       *ui.Signal[float64]
+	fontSize       *ui.Signal[string]
 	tabPosition    *ui.Signal[int]
 	width          *ui.Signal[float64]
 	height         *ui.Signal[float64]
@@ -33,9 +34,11 @@ type preferences struct {
 	openAtLogin    *ui.Signal[bool]
 	loading        *ui.Signal[bool]
 	errorText      *ui.Signal[string]
+	loginBusy      *ui.Signal[bool]
 	editingNumber  bool
 	pendingSave    bool
-	busy           bool
+	saving         bool
+	queued         *config.Config
 	save           func()
 	setOpenAtLogin func()
 }
@@ -45,7 +48,7 @@ func newPreferences() preferences {
 		tab:            ui.NewSignal(0),
 		theme:          ui.NewSignal(""),
 		fontChoice:     ui.NewSignal(""),
-		fontSize:       ui.NewSignal(0.0),
+		fontSize:       ui.NewSignal(""),
 		tabPosition:    ui.NewSignal(0),
 		width:          ui.NewSignal(0.0),
 		height:         ui.NewSignal(0.0),
@@ -54,6 +57,7 @@ func newPreferences() preferences {
 		fonts:          ui.NewSignalFunc[[]string](nil, nil),
 		installedFonts: ui.NewSignalFunc[map[string]bool](nil, nil),
 		openAtLogin:    ui.NewSignal(false),
+		loginBusy:      ui.NewSignal(false),
 		loading:        ui.NewSignal(false),
 		errorText:      ui.NewSignal(""),
 	}
@@ -125,7 +129,10 @@ func (a *app) showSettings() {
 		go func() {
 			themes := terminal.GhosttyThemes()
 			fonts, installed := fontChoices(ui.FontFamilies())
-			mygo.RunOnMain(func() {
+			mygo.App.WhenReady(func() {
+				if a.quitting {
+					return
+				}
 				a.prefs.themes.Set(themes)
 				a.prefs.fonts.Set(fonts)
 				a.prefs.installedFonts.Set(installed)
@@ -150,7 +157,7 @@ func fontChoices(families []ui.FontFamily) ([]string, map[string]bool) {
 
 func (p *preferences) resetDraft(c config.Config) {
 	p.theme.Set(c.Theme)
-	p.fontSize.Set(c.FontSize)
+	p.fontSize.Set(strconv.FormatFloat(c.FontSize, 'f', -1, 64))
 	p.width.Set(c.Width)
 	p.height.Set(c.Height)
 	p.tabPosition.Set(tabPositionIndex(c.TabPosition))
@@ -167,10 +174,12 @@ func (p *preferences) draft() config.Config {
 	if font == systemFontLabel {
 		font = config.SystemFont
 	}
+	// DecimalInput 只提交范围内的十进制数。
+	size, _ := strconv.ParseFloat(p.fontSize.Peek(), 64)
 	return config.Config{
 		Theme:       p.theme.Peek(),
 		Font:        font,
-		FontSize:    p.fontSize.Peek(),
+		FontSize:    size,
 		Width:       p.width.Peek(),
 		Height:      p.height.Peek(),
 		TabPosition: tabPositionFor(p.tabPosition.Peek()),
@@ -217,50 +226,67 @@ func tabPositionFor(index int) string {
 	return config.TabsTop
 }
 
-func (a *app) flushPreferences() {
-	a.prefs.editingNumber = false
-	if a.prefs.pendingSave {
-		a.savePreferences()
+func (a *app) savePreferences() {
+	a.prefs.pendingSave = true
+	if !a.prefs.editingNumber {
+		a.flushPreferences()
 	}
 }
 
-func (a *app) savePreferences() {
-	if a.quitting {
-		return
-	}
-	if a.prefs.busy {
-		// 保存进行中：登记这次改动，等当前保存结束后再写一次。
-		a.prefs.pendingSave = true
-		return
-	}
-	if a.prefs.editingNumber {
-		a.prefs.pendingSave = true
+// 窗口失焦只提交当前草稿，输入框仍可能持有焦点。
+func (a *app) flushPreferences() {
+	if a.quitting || !a.prefs.pendingSave {
 		return
 	}
 	a.prefs.pendingSave = false
-	next, path := a.prefs.draft(), a.configPath
-	a.prefs.busy = true
+	next := a.prefs.draft()
+	if a.prefs.saving {
+		// 只排队已提交的快照，继续编辑时的中间值留在草稿中。
+		a.prefs.queued = &next
+		return
+	}
+	a.writePreferences(next)
+}
+
+func (a *app) writePreferences(next config.Config) {
+	path := a.configPath
+	a.prefs.saving = true
 	a.prefs.errorText.Set("")
-	a.configWrites.Add(1)
-	go func() {
+	a.configWrites.Go(func() {
 		theme, err := terminal.GhosttyTheme(next.Theme)
 		if err == nil {
 			err = config.Save(path, next)
 		}
-		a.configWrites.Done()
-		mygo.RunOnMain(func() { a.finishPreferencesSave(next, theme, err) })
-	}()
+		if err != nil {
+			log.Printf("保存设置失败：%v", err)
+		}
+		mygo.App.WhenReady(func() { a.finishPreferencesSave(next, theme, err) })
+	})
+}
+
+// 退出时主线程不再处理完成回调，最后一份快照需在前一次写入结束后提交。
+func (a *app) finishPendingWrites() {
+	a.flushPreferences()
+	a.configWrites.Wait()
+	if next := a.prefs.queued; next != nil {
+		a.prefs.queued = nil
+		a.writePreferences(*next)
+		a.configWrites.Wait()
+	}
 }
 
 func (a *app) finishPreferencesSave(next config.Config, theme *terminal.Theme, err error) {
-	a.prefs.busy = false
+	a.prefs.saving = false
+	if a.quitting {
+		return
+	}
 	if err != nil {
+		a.prefs.queued = nil
 		a.prefs.resetDraft(a.config.Peek())
 		a.prefs.pendingSave = false
 		// 重建表单，清除原生输入框持有的未保存文字。
 		a.prefs.formRevision.Update(func(n int) int { return n + 1 })
 		a.prefs.errorText.Set("设置未保存，请检查主题或配置文件权限。")
-		log.Printf("保存设置失败：%v", err)
 	} else {
 		previous := a.config.Peek()
 		a.config.Set(next)
@@ -274,34 +300,30 @@ func (a *app) finishPreferencesSave(next config.Config, theme *terminal.Theme, e
 			}
 		}
 	}
-	if a.prefs.pendingSave {
-		a.prefs.pendingSave = false
-		a.savePreferences()
+	if queued := a.prefs.queued; queued != nil {
+		a.prefs.queued = nil
+		a.writePreferences(*queued)
 	}
 }
 
 func (a *app) setOpenAtLogin() {
-	if a.quitting {
-		return
-	}
-	if a.prefs.busy {
-		// 保存进行中：开关恢复为系统实际状态，避免显示未生效的选择。
-		a.prefs.openAtLogin.Set(mygo.App.OpenAtLogin())
+	if a.quitting || a.prefs.loginBusy.Peek() {
 		return
 	}
 	enabled := a.prefs.openAtLogin.Peek()
-	a.prefs.busy = true
+	a.prefs.loginBusy.Set(true)
 	a.prefs.errorText.Set("")
-	go func() {
+	// MyGo 的登录项 API 在主线程执行，独立于配置文件写入。
+	mygo.App.WhenReady(func() {
+		if a.quitting {
+			return
+		}
 		err := mygo.App.SetOpenAtLogin(enabled)
-		actual := mygo.App.OpenAtLogin()
-		mygo.RunOnMain(func() {
-			a.prefs.busy = false
-			a.prefs.openAtLogin.Set(actual)
-			if err != nil {
-				a.prefs.errorText.Set("无法更改开机启动，请在系统设置中检查登录项。")
-				log.Printf("更改开机启动失败：%v", err)
-			}
-		})
-	}()
+		a.prefs.openAtLogin.Set(mygo.App.OpenAtLogin())
+		a.prefs.loginBusy.Set(false)
+		if err != nil {
+			a.prefs.errorText.Set("无法更改开机启动，请在系统设置中检查登录项。")
+			log.Printf("更改开机启动失败：%v", err)
+		}
+	})
 }

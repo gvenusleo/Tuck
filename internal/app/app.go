@@ -20,7 +20,6 @@ type app struct {
 	nextSessionID  uint64
 	// focusID 是期望获得焦点的会话，0 表示焦点不在终端。
 	focusID      *ui.Signal[uint64]
-	tabList      ui.Element
 	theme        *ui.Signal[*terminal.Theme]
 	config       *ui.Signal[config.Config]
 	configPath   string
@@ -33,7 +32,8 @@ func newApp() *app {
 	return &app{
 		// 会话列表每次替换为新切片，不比较内容。
 		sessions: ui.NewSignalFunc[[]*session](nil, nil),
-		activeID: ui.NewSignal[uint64](0),
+		// 重选当前标签也要露出它。DynamicOn 仍只在 ID 变化时重建终端视图。
+		activeID: ui.NewSignalFunc[uint64](0, nil),
 		focusID:  ui.NewSignal[uint64](0),
 		theme:    ui.NewSignal[*terminal.Theme](nil),
 		config:   ui.NewSignal(config.Default()),
@@ -57,14 +57,14 @@ func (a *app) run() error {
 		}
 	})
 	mygo.App.OnDidBecomeActive(func() {
-		if a.settingsWindow != nil && !a.prefs.busy {
+		if a.settingsWindow != nil && !a.prefs.loginBusy.Peek() {
 			a.prefs.openAtLogin.Set(mygo.App.OpenAtLogin())
 		}
 	})
 	// 浮窗关闭后，会话和托盘仍需继续运行。
 	mygo.App.OnWindowAllClosed(func() {})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
-		a.flushPreferences()
+		a.finishPendingWrites()
 		a.quitting = true
 	})
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { a.close() })
@@ -74,7 +74,6 @@ func (a *app) run() error {
 
 func (a *app) close() {
 	a.quitting = true
-	a.configWrites.Wait()
 	mygo.GlobalShortcut.Unregister(toggleShortcut)
 	a.hide()
 	for len(a.sessions.Peek()) > 0 {

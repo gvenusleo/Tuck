@@ -15,16 +15,19 @@ import (
 	"liuyu.xin/tuck/internal/config"
 )
 
-// session 的标题与目录由终端回调在主线程写入，标签按信号刷新。
+// tabName 同时更新标签和悬停提示，避免混用两次回调的结果。
+type tabName struct {
+	label, tooltip string
+}
+
 type session struct {
-	id    uint64
-	term  *terminal.Terminal
-	title *ui.Signal[string]
-	dir   *ui.Signal[string]
+	id      uint64
+	term    *terminal.Terminal
+	caption *ui.Signal[tabName]
 }
 
 func newSessionState(id uint64) *session {
-	return &session{id: id, title: ui.NewSignal(""), dir: ui.NewSignal("")}
+	return &session{id: id, caption: ui.NewSignal(tabName{})}
 }
 
 const (
@@ -34,21 +37,26 @@ const (
 	terminalPaddingY = -1
 )
 
-// name 返回标签的显示名与悬停提示：目录末段（家目录为 ~）与完整路径，
-// 没有目录时用终端标题，再回退到按位置编号的名称。在绑定中调用时跟随信号更新。
-func (s *session) name(index int) (label, tooltip string) {
-	if dir := s.dir.Get(); dir != "" {
-		label = filepath.Base(dir)
+// refreshName 在主线程读取插件的最新状态，迟到的通知不会覆盖新目录。
+func (s *session) refreshName() {
+	if dir := s.term.Dir(); dir != "" {
+		label := filepath.Base(dir)
 		if home, err := os.UserHomeDir(); err == nil && filepath.Clean(dir) == filepath.Clean(home) {
 			label = "~"
 		}
-		return label, dir
+		s.caption.Set(tabName{label, dir})
+		return
 	}
-	if title := s.title.Get(); title != "" {
-		return title, title
+	title := strings.Join(strings.Fields(s.term.Title()), " ")
+	s.caption.Set(tabName{title, title})
+}
+
+func (n tabName) at(index int) tabName {
+	if n.label != "" {
+		return n
 	}
-	label = fmt.Sprintf("终端 %d", index+1)
-	return label, label
+	label := fmt.Sprintf("终端 %d", index+1)
+	return tabName{label, label}
 }
 
 func (a *app) sessionIndex(id uint64) int {
@@ -63,33 +71,32 @@ func terminalFont(c config.Config) terminal.Font {
 	return terminal.Font{Family: family, Size: float32(c.FontSize)}
 }
 
-func (a *app) newSession() {
-	if a.quitting {
-		return
+func (a *app) terminalOptions(id uint64) terminal.Options {
+	// Close 会等待插件回调。WhenReady 在应用就绪后异步投递到主线程。
+	refresh := func(string) {
+		mygo.App.WhenReady(func() { a.refreshSession(id) })
 	}
-	// 会话 ID 同时用作界面 Key，必须高于现有会话，避免重复。
-	for _, s := range a.sessions.Peek() {
-		a.nextSessionID = max(a.nextSessionID, s.id)
-	}
-	a.nextSessionID++
-	s := newSessionState(a.nextSessionID)
-	term, err := terminal.New(terminal.Options{
+	return terminal.Options{
 		// 纵向不留白，文字紧贴标签栏；横向与插件默认值一致，和标签文字左对齐。
 		Padding:          terminal.Padding{X: terminalPaddingX, Y: terminalPaddingY},
 		Font:             terminalFont(a.config.Peek()),
 		Theme:            a.theme.Peek(),
 		ShellIntegration: true,
-		OnTitle: func(title string) {
-			go mygo.RunOnMain(func() { a.sessionTitleChanged(s.id, title) })
-		},
-		OnDirChange: func(dir string) {
-			go mygo.RunOnMain(func() { a.sessionDirChanged(s.id, dir) })
-		},
+		OnTitle:          refresh,
+		OnDirChange:      refresh,
 		OnExit: func(code int) {
-			// Close 会等待终端回调返回，因此回调不能等待主线程。
-			go mygo.RunOnMain(func() { a.sessionExited(s.id, code) })
+			mygo.App.WhenReady(func() { a.sessionExited(id, code) })
 		},
-	})
+	}
+}
+
+func (a *app) newSession() {
+	if a.quitting {
+		return
+	}
+	a.nextSessionID++
+	s := newSessionState(a.nextSessionID)
+	term, err := terminal.New(a.terminalOptions(s.id))
 	if err != nil {
 		sessionError(err)
 		return
@@ -138,15 +145,9 @@ func (a *app) closeSession(id uint64) {
 	}
 }
 
-func (a *app) sessionTitleChanged(id uint64, title string) {
+func (a *app) refreshSession(id uint64) {
 	if i := a.sessionIndex(id); !a.quitting && i >= 0 {
-		a.sessions.Peek()[i].title.Set(strings.Join(strings.Fields(title), " "))
-	}
-}
-
-func (a *app) sessionDirChanged(id uint64, dir string) {
-	if i := a.sessionIndex(id); !a.quitting && i >= 0 {
-		a.sessions.Peek()[i].dir.Set(dir)
+		a.sessions.Peek()[i].refreshName()
 	}
 }
 

@@ -2,6 +2,8 @@ package app
 
 import (
 	"math"
+	"strconv"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -38,7 +40,7 @@ func (p *preferences) view() {
 					p.appearanceFields()
 				} else {
 					ui.Field("开机自启动", func() {
-						ui.Switch(p.openAtLogin, "").OnChange(p.setOpenAtLogin)
+						ui.Switch(p.openAtLogin, "").Disabled(p.loginBusy).OnChange(p.setOpenAtLogin)
 					})
 				}
 			}).Style(s.AlignSelf(s.Center)).Disabled(p.loading)
@@ -56,17 +58,26 @@ func (p *preferences) appearanceFields() {
 		ui.Combobox(p.fontChoice, p.fonts).Style(s.Width(pickerWidth)).OnChange(p.save)
 	})
 	var numbers []ui.Element
-	number := func(label string, value *ui.Signal[float64], lo, hi, step float64) {
-		ui.Field(label, func() {
-			numbers = append(numbers, ui.NumberInput(value, lo, hi, step).Style(s.Width(100)).OnChange(p.save))
-		})
-	}
-	number("终端字号", p.fontSize, config.MinFontSize, config.MaxFontSize, 1)
+	ui.Field("终端字号", func() {
+		// NumberInput 会按步长舍入初值。保留配置的小数位，增减仍为 1 DIP。
+		step := "1"
+		if _, fraction, ok := strings.Cut(p.fontSize.Peek(), "."); ok {
+			step += "." + strings.Repeat("0", len(fraction))
+		}
+		input := ui.DecimalInput(p.fontSize, strconv.Itoa(config.MinFontSize), strconv.Itoa(config.MaxFontSize), step)
+		numbers = append(numbers, input.Style(s.Width(100)).OnChange(p.save))
+	})
 	ui.Field("标签栏位置", func() {
 		ui.Segmented(p.tabPosition, "上方", "下方").Style(s.AlignSelf(s.Start)).OnChange(p.save)
 	})
-	number("面板宽度（DIP）", p.width, 1, math.MaxFloat64, 10)
-	number("面板高度（DIP）", p.height, 1, math.MaxFloat64, 10)
+	dimension := func(label string, value *ui.Signal[float64]) {
+		ui.Field(label, func() {
+			input := ui.NumberInput(value, 1, math.MaxFloat64, 10)
+			numbers = append(numbers, input.Style(s.Width(100)).OnChange(p.save))
+		})
+	}
+	dimension("面板宽度（DIP）", p.width)
+	dimension("面板高度（DIP）", p.height)
 	// 数值编辑期间只更新草稿，焦点离开数值输入区域后再保存。
 	ui.Watch(func() bool {
 		editing := false
@@ -76,11 +87,11 @@ func (p *preferences) appearanceFields() {
 		return editing
 	}, func(editing, _ bool) {
 		p.editingNumber = editing
-		if !editing && p.pendingSave && !p.busy {
-			p.pendingSave = false
+		if !editing && p.pendingSave {
 			p.save()
 		}
 	})
+	ui.OnCleanup(func() { p.editingNumber = false })
 }
 
 func (p *preferences) status() {

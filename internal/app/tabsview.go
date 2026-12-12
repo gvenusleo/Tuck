@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"slices"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -17,11 +18,22 @@ var (
 		s.Grow(1), s.MinWidth(0))
 )
 
-// tabReveal 是选中标签需要露出的时机：选中、标题变化或标签增减。
-type tabReveal struct {
-	selected bool
-	label    string
-	count    int
+// 插件清空目录以及清空后重报同一目录时不会触发 OnDirChange。
+// 仅在标签栏挂载期间核对插件状态，收起面板或只剩一个会话即停止。
+func (a *app) followDirectories() {
+	c := ui.Current()
+	ui.WatchFunc(a.sessions.Get, func(sessions, _ []*session) {
+		var cancel func()
+		var refresh func()
+		refresh = func() {
+			for _, sess := range sessions {
+				sess.refreshName()
+			}
+			cancel = c.After(time.Second, refresh)
+		}
+		refresh()
+		ui.OnCleanup(func() { cancel() })
+	}, nil)
 }
 
 func (a *app) tabBar() {
@@ -34,13 +46,11 @@ func (a *app) tabBar() {
 		t := c.Theme()
 		return t.Background, t.Text
 	}
+	a.followDirectories()
 	selected := ui.NewSignal(-1)
-	ui.Watch(func() int {
-		active := a.activeID.Get()
-		return slices.IndexFunc(a.sessions.Get(), func(sess *session) bool { return sess.id == active })
-	}, func(i, _ int) { selected.Set(i) })
 	tabs := ui.TabsBase(selected)
-	tabs.List.Ref(&a.tabList).KeepFocus().Label("终端标签页").Scrollbars(false).
+	items := make(map[uint64]ui.Element)
+	tabs.List.KeepFocus().Label("终端标签页").Scrollbars(false).
 		Style(tabListStyle, s.Background(func() s.Color {
 			background, _ := colors()
 			return background
@@ -50,7 +60,7 @@ func (a *app) tabBar() {
 			sessions := a.sessions.Peek()
 			if i := selected.Peek(); i >= 0 && i < len(sessions) {
 				// 标签栏通过键盘获得焦点时保留原生导航，不把焦点移回终端。
-				keepTabFocus := a.tabList.FocusWithin()
+				keepTabFocus := tabs.List.FocusWithin()
 				a.selectSession(sessions[i].id)
 				if keepTabFocus {
 					a.focusID.Set(0)
@@ -59,15 +69,33 @@ func (a *app) tabBar() {
 		}).
 		Children(func() {
 			ui.For(a.sessions, func(sess *session) uint64 { return sess.id }, func(sess *session) {
-				a.tab(tabs, sess, colors)
+				items[sess.id] = a.tab(tabs, sess, colors)
+				ui.OnCleanup(func() { delete(items, sess.id) })
 			})
 		})
+	// 标题更新可能早于布局。跟随实际尺寸变化，手动滚动时保留滚动位置。
+	ui.WatchFunc(func() uint64 {
+		for _, sess := range a.sessions.Get() {
+			items[sess.id].Size().Get()
+			sess.caption.Get()
+		}
+		return a.activeID.Get()
+	}, func(id, _ uint64) {
+		selected.Set(a.sessionIndex(id))
+		items[id].ScrollIntoView(ui.ScrollIntoViewOptions{})
+	}, nil)
 }
 
-func (a *app) tab(tabs *ui.TabsParts, sess *session, colors func() (s.Color, s.Color)) {
-	name := func() (string, string) { return sess.name(slices.Index(a.sessions.Get(), sess)) }
-	label := func() string { l, _ := name(); return l }
-	tooltip := func() string { _, t := name(); return t }
+func (a *app) tab(tabs *ui.TabsParts, sess *session, colors func() (s.Color, s.Color)) ui.Element {
+	name := ui.NewMemo(func() tabName {
+		n := sess.caption.Get()
+		if n.label == "" {
+			return n.at(slices.Index(a.sessions.Get(), sess))
+		}
+		return n
+	})
+	label := func() string { return name.Get().label }
+	tooltip := func() string { return name.Get().tooltip }
 	tab := tabs.Tab().Label(label).Tooltip(tooltip).Style(tabStyle, s.Dynamic(func() s.Attr {
 		background, foreground := colors()
 		return s.Of(
@@ -77,13 +105,7 @@ func (a *app) tab(tabs *ui.TabsParts, sess *session, colors func() (s.Color, s.C
 		)
 	})).ContextMenu(func(m *ui.Menu) { a.sessionMenu(m, sess.id) })
 	tab.Children(func() { ui.Text(label).Style(tabTextStyle) })
-	ui.Watch(func() tabReveal {
-		return tabReveal{a.activeID.Get() == sess.id, label(), len(a.sessions.Get())}
-	}, func(r, _ tabReveal) {
-		if r.selected {
-			tab.ScrollIntoView(ui.ScrollIntoViewOptions{})
-		}
-	})
+	return tab
 }
 
 func (a *app) sessionMenu(m *ui.Menu, target uint64) {
@@ -97,7 +119,7 @@ func (a *app) sessionMenu(m *ui.Menu, target uint64) {
 		OnClick(func() { a.stepSession(1) })
 	m.Separator()
 	for i, sess := range sessions {
-		name, _ := sess.name(i)
+		name := sess.caption.Peek().at(i).label
 		item := m.Item(fmt.Sprintf("%d  %s", i+1, name)).Checked(sess.id == a.activeID.Peek())
 		if i < 8 {
 			item.Shortcut(ui.Cmd, ui.Key1+ui.Key(i))
