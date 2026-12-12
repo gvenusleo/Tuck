@@ -3,6 +3,7 @@ package app
 import (
 	"math"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"liuyu.xin/tuck/internal/config"
 )
@@ -10,74 +11,85 @@ import (
 // pickerWidth 容纳主题与字体名称，超长时由输入框自行截断。
 const pickerWidth = 220
 
-func (a *app) settingsView(c *ui.Context) {
-	c.OnShortcut(ui.Cmd, ui.KeyW, func() {
+var (
+	settingsPage = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Gap(24))
+	settingsTabs = s.Of(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center))
+	mutedText    = s.TextColor(s.Palette.TextMuted)
+)
+
+func (a *app) settingsView() {
+	ui.Shortcut(ui.Cmd, ui.KeyW, func() {
 		if a.settingsWindow != nil {
 			a.settingsWindow.Close()
 		}
 	})
-	a.prefs.view(c)
+	a.prefs.view()
 }
 
-func (p *preferences) view(c *ui.Context) {
-	ui.Column(c).Fill().Padding(24).Gap(24).Children(func() {
-		ui.Row(c).FillWidth().Center().Children(func() {
-			ui.Segmented(c.Key("settings-tabs"), &p.tab, "外观", "通用").Label("设置分类")
+func (p *preferences) view() {
+	ui.Column().Style(settingsPage).Children(func() {
+		ui.Row().Style(settingsTabs).Children(func() {
+			ui.Segmented(p.tab, "外观", "通用").Label("设置分类")
 		})
-		ui.Form(c.Key([2]int{p.tab, p.formRevision}), func() {
-			if p.tab == 0 {
-				ui.Field(c, "终端主题", func() {
-					ui.Combobox(c.Key("theme"), &p.draft.Theme, p.themes).Width(pickerWidth).OnChange(p.save)
-				})
-				ui.Field(c, "终端字体", func() {
-					ui.Combobox(c.Key("font"), &p.fontChoice, p.fonts).Width(pickerWidth).OnChange(func() {
-						p.draft.Font = p.fontChoice
-						if p.fontChoice == systemFontLabel {
-							p.draft.Font = config.SystemFont
-						}
-						p.save()
+		// 切换分类或保存失败时重建表单，清除输入框中未保存的文字。
+		ui.DynamicOn(func() [2]int { return [2]int{p.tab.Get(), p.formRevision.Get()} }, func(key [2]int) {
+			ui.Form(func() {
+				if key[0] == 0 {
+					p.appearanceFields()
+				} else {
+					ui.Field("开机自启动", func() {
+						ui.Switch(p.openAtLogin, "").OnChange(p.setOpenAtLogin)
 					})
-				})
-				ui.Field(c, "终端字号", func() {
-					ui.NumberInput(c.Key("font-size"), &p.draft.FontSize, config.MinFontSize, config.MaxFontSize, 1).
-						Width(100).Bind(&p.numberInputs[0]).OnChange(p.save)
-				})
-				ui.Field(c, "标签栏位置", func() {
-					ui.Segmented(c.Key("tab-position"), &p.tabPosition, "上方", "下方").AlignSelf(ui.Start).OnChange(func() {
-						p.draft.TabPosition = tabPositionFor(p.tabPosition)
-						p.save()
-					})
-				})
-				ui.Field(c, "面板宽度（DIP）", func() {
-					ui.NumberInput(c.Key("terminal-width"), &p.draft.Width, 1, math.MaxFloat64, 10).
-						Width(100).Bind(&p.numberInputs[1]).OnChange(p.save)
-				})
-				ui.Field(c, "面板高度（DIP）", func() {
-					ui.NumberInput(c.Key("terminal-height"), &p.draft.Height, 1, math.MaxFloat64, 10).
-						Width(100).Bind(&p.numberInputs[2]).OnChange(p.save)
-				})
-			} else {
-				ui.Field(c, "开机自启动", func() {
-					ui.Switch(c.Key("open-at-login"), &p.openAtLogin).OnChange(p.setOpenAtLogin)
-				})
-			}
-		}).AlignSelf(ui.Center).Disabled(p.loading)
-		p.editingNumber = false
-		for _, input := range p.numberInputs {
-			p.editingNumber = p.editingNumber || input.FocusWithin(c)
+				}
+			}).Style(s.AlignSelf(s.Center)).Disabled(p.loading)
+		})
+		ui.Spacer()
+		ui.Dynamic(p.status)
+	})
+}
+
+func (p *preferences) appearanceFields() {
+	ui.Field("终端主题", func() {
+		ui.Combobox(p.theme, p.themes).Style(s.Width(pickerWidth)).OnChange(p.save)
+	})
+	ui.Field("终端字体", func() {
+		ui.Combobox(p.fontChoice, p.fonts).Style(s.Width(pickerWidth)).OnChange(p.save)
+	})
+	var numbers []ui.Element
+	number := func(label string, value *ui.Signal[float64], lo, hi, step float64) {
+		ui.Field(label, func() {
+			numbers = append(numbers, ui.NumberInput(value, lo, hi, step).Style(s.Width(100)).OnChange(p.save))
+		})
+	}
+	number("终端字号", p.fontSize, config.MinFontSize, config.MaxFontSize, 1)
+	ui.Field("标签栏位置", func() {
+		ui.Segmented(p.tabPosition, "上方", "下方").Style(s.AlignSelf(s.Start)).OnChange(p.save)
+	})
+	number("面板宽度（DIP）", p.width, 1, math.MaxFloat64, 10)
+	number("面板高度（DIP）", p.height, 1, math.MaxFloat64, 10)
+	// 数值编辑期间只更新草稿，焦点离开数值输入区域后再保存。
+	ui.Watch(func() bool {
+		editing := false
+		for _, input := range numbers {
+			editing = input.FocusWithin() || editing
 		}
-		if p.pendingSave && !p.editingNumber && !p.busy {
+		return editing
+	}, func(editing, _ bool) {
+		p.editingNumber = editing
+		if !editing && p.pendingSave && !p.busy {
 			p.pendingSave = false
 			p.save()
 		}
-		ui.Spacer(c)
-		switch {
-		case p.errorText != "":
-			ui.Text(c, p.errorText).TextColor(c.Theme().Danger).Wrap()
-		case p.loading:
-			ui.Text(c, "正在加载设置…").TextColor(c.Theme().TextMuted)
-		case p.tab == 0 && p.missingFont():
-			ui.Text(c, "找不到所选字体，当前使用系统等宽字体。").TextColor(c.Theme().TextMuted).Wrap()
-		}
 	})
+}
+
+func (p *preferences) status() {
+	switch {
+	case p.errorText.Get() != "":
+		ui.Text(p.errorText.Get()).Style(s.TextColor(s.Palette.Danger))
+	case p.loading.Get():
+		ui.Text("正在加载设置…").Style(mutedText)
+	case p.tab.Get() == 0 && p.missingFont():
+		ui.Text("找不到所选字体，当前使用系统等宽字体。").Style(mutedText)
+	}
 }

@@ -17,24 +17,48 @@ const (
 	systemFontLabel = "系统等宽字体"
 )
 
+// preferences 的信号是设置窗口展示的草稿与状态，只在主线程写入。
 type preferences struct {
-	draft          config.Config
-	tab            int
-	tabPosition    int
-	formRevision   int
-	numberInputs   [3]ui.Handle
+	tab            *ui.Signal[int]
+	theme          *ui.Signal[string]
+	fontChoice     *ui.Signal[string]
+	fontSize       *ui.Signal[float64]
+	tabPosition    *ui.Signal[int]
+	width          *ui.Signal[float64]
+	height         *ui.Signal[float64]
+	formRevision   *ui.Signal[int]
+	themes         *ui.Signal[[]string]
+	fonts          *ui.Signal[[]string]
+	installedFonts *ui.Signal[map[string]bool]
+	openAtLogin    *ui.Signal[bool]
+	loading        *ui.Signal[bool]
+	errorText      *ui.Signal[string]
 	editingNumber  bool
 	pendingSave    bool
-	themes         []string
-	fonts          []string
-	fontChoice     string
-	installedFonts map[string]bool
-	openAtLogin    bool
-	loading        bool
 	busy           bool
-	errorText      string
 	save           func()
 	setOpenAtLogin func()
+}
+
+func newPreferences() preferences {
+	p := preferences{
+		tab:            ui.NewSignal(0),
+		theme:          ui.NewSignal(""),
+		fontChoice:     ui.NewSignal(""),
+		fontSize:       ui.NewSignal(0.0),
+		tabPosition:    ui.NewSignal(0),
+		width:          ui.NewSignal(0.0),
+		height:         ui.NewSignal(0.0),
+		formRevision:   ui.NewSignal(0),
+		themes:         ui.NewSignalFunc[[]string](nil, nil),
+		fonts:          ui.NewSignalFunc[[]string](nil, nil),
+		installedFonts: ui.NewSignalFunc[map[string]bool](nil, nil),
+		openAtLogin:    ui.NewSignal(false),
+		loading:        ui.NewSignal(false),
+		errorText:      ui.NewSignal(""),
+	}
+	p.resetDraft(config.Default())
+	return p
 }
 
 func (a *app) loadConfig() error {
@@ -43,22 +67,24 @@ func (a *app) loadConfig() error {
 	if err != nil {
 		return err
 	}
-	a.config, err = config.Load(a.configPath)
+	c, err := config.Load(a.configPath)
 	if err != nil {
-		a.prefs.errorText = "无法读取配置，已使用默认设置。"
+		a.prefs.errorText.Set("无法读取配置，已使用默认设置。")
 		log.Printf("读取设置失败：%v", err)
 	}
-	a.theme, err = terminal.GhosttyTheme(a.config.Theme)
+	theme, err := terminal.GhosttyTheme(c.Theme)
 	if err != nil {
-		a.prefs.errorText = "无法加载终端主题，已使用默认主题。"
+		a.prefs.errorText.Set("无法加载终端主题，已使用默认主题。")
 		log.Printf("加载终端主题失败：%v", err)
-		a.config.Theme = config.Default().Theme
-		a.theme, err = terminal.GhosttyTheme(a.config.Theme)
+		c.Theme = config.Default().Theme
+		theme, err = terminal.GhosttyTheme(c.Theme)
 		if err != nil {
 			return err
 		}
 	}
-	a.prefs.resetDraft(a.config)
+	a.config.Set(c)
+	a.theme.Set(theme)
+	a.prefs.resetDraft(c)
 	a.prefs.save = a.savePreferences
 	a.prefs.setOpenAtLogin = a.setOpenAtLogin
 	return nil
@@ -74,7 +100,7 @@ func (a *app) showSettings() {
 		a.settingsWindow.Focus()
 		return
 	}
-	a.prefs.openAtLogin = mygo.App.OpenAtLogin()
+	a.prefs.openAtLogin.Set(mygo.App.OpenAtLogin())
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:             "Tuck 设置",
 		Width:             settingsWidth,
@@ -94,16 +120,16 @@ func (a *app) showSettings() {
 			a.settingsWindow = nil
 		}
 	})
-	if a.prefs.fonts == nil && !a.prefs.loading {
-		a.prefs.loading = true
+	if a.prefs.fonts.Peek() == nil && !a.prefs.loading.Peek() {
+		a.prefs.loading.Set(true)
 		go func() {
 			themes := terminal.GhosttyThemes()
 			fonts, installed := fontChoices(ui.FontFamilies())
 			mygo.RunOnMain(func() {
-				a.prefs.themes, a.prefs.fonts = themes, fonts
-				a.prefs.installedFonts = installed
-				a.prefs.loading = false
-				a.invalidateSettings()
+				a.prefs.themes.Set(themes)
+				a.prefs.fonts.Set(fonts)
+				a.prefs.installedFonts.Set(installed)
+				a.prefs.loading.Set(false)
 			})
 		}()
 	}
@@ -123,26 +149,52 @@ func fontChoices(families []ui.FontFamily) ([]string, map[string]bool) {
 }
 
 func (p *preferences) resetDraft(c config.Config) {
-	p.draft = c
-	p.tabPosition = tabPositionIndex(c.TabPosition)
-	p.fontChoice = c.Font
+	p.theme.Set(c.Theme)
+	p.fontSize.Set(c.FontSize)
+	p.width.Set(c.Width)
+	p.height.Set(c.Height)
+	p.tabPosition.Set(tabPositionIndex(c.TabPosition))
+	choice := c.Font
 	if c.Font == config.SystemFont {
-		p.fontChoice = systemFontLabel
+		choice = systemFontLabel
+	}
+	p.fontChoice.Set(choice)
+}
+
+// draft 返回表单当前的配置草稿。
+func (p *preferences) draft() config.Config {
+	font := p.fontChoice.Peek()
+	if font == systemFontLabel {
+		font = config.SystemFont
+	}
+	return config.Config{
+		Theme:       p.theme.Peek(),
+		Font:        font,
+		FontSize:    p.fontSize.Peek(),
+		Width:       p.width.Peek(),
+		Height:      p.height.Peek(),
+		TabPosition: tabPositionFor(p.tabPosition.Peek()),
 	}
 }
 
+// missingFont 报告所选字体是否缺失，在绑定中调用时跟随字体列表与选择更新。
 func (p *preferences) missingFont() bool {
-	if p.installedFonts == nil {
+	installed := p.installedFonts.Get()
+	if installed == nil {
+		return false
+	}
+	choice := p.fontChoice.Get()
+	if choice == systemFontLabel {
 		return false
 	}
 	// MyGo 接受用逗号分隔的字体族列表，也支持系统字体别名。
-	for name := range strings.SplitSeq(p.draft.Font, ",") {
+	for name := range strings.SplitSeq(choice, ",") {
 		name = strings.ToLower(strings.Trim(strings.TrimSpace(name), `"'`))
 		switch name {
 		case config.SystemFont, "ui-monospace", "system-ui", "ui-sans-serif", "-apple-system", "blinkmacsystemfont", "sans-serif", "serif", "ui-serif":
 			return false
 		}
-		if p.installedFonts[name] {
+		if installed[name] {
 			return false
 		}
 	}
@@ -186,8 +238,9 @@ func (a *app) savePreferences() {
 		return
 	}
 	a.prefs.pendingSave = false
-	next, path := a.prefs.draft, a.configPath
-	a.prefs.busy, a.prefs.errorText = true, ""
+	next, path := a.prefs.draft(), a.configPath
+	a.prefs.busy = true
+	a.prefs.errorText.Set("")
 	a.configWrites.Add(1)
 	go func() {
 		theme, err := terminal.GhosttyTheme(next.Theme)
@@ -202,16 +255,17 @@ func (a *app) savePreferences() {
 func (a *app) finishPreferencesSave(next config.Config, theme *terminal.Theme, err error) {
 	a.prefs.busy = false
 	if err != nil {
-		a.prefs.resetDraft(a.config)
+		a.prefs.resetDraft(a.config.Peek())
 		a.prefs.pendingSave = false
 		// 重建表单，清除原生输入框持有的未保存文字。
-		a.prefs.formRevision++
-		a.prefs.errorText = "设置未保存，请检查主题或配置文件权限。"
+		a.prefs.formRevision.Update(func(n int) int { return n + 1 })
+		a.prefs.errorText.Set("设置未保存，请检查主题或配置文件权限。")
 		log.Printf("保存设置失败：%v", err)
 	} else {
-		previous := a.config
-		a.config, a.theme = next, theme
-		for _, s := range a.sessions {
+		previous := a.config.Peek()
+		a.config.Set(next)
+		a.theme.Set(theme)
+		for _, s := range a.sessions.Peek() {
 			if next.Font != previous.Font || next.FontSize != previous.FontSize {
 				s.term.SetFont(terminalFont(next))
 			}
@@ -219,12 +273,7 @@ func (a *app) finishPreferencesSave(next config.Config, theme *terminal.Theme, e
 				s.term.SetTheme(theme, nil)
 			}
 		}
-		if next.TabPosition != previous.TabPosition {
-			a.revealTab = true
-			a.invalidatePanel()
-		}
 	}
-	a.invalidateSettings()
 	if a.prefs.pendingSave {
 		a.prefs.pendingSave = false
 		a.savePreferences()
@@ -237,29 +286,22 @@ func (a *app) setOpenAtLogin() {
 	}
 	if a.prefs.busy {
 		// 保存进行中：开关恢复为系统实际状态，避免显示未生效的选择。
-		a.prefs.openAtLogin = mygo.App.OpenAtLogin()
-		a.invalidateSettings()
+		a.prefs.openAtLogin.Set(mygo.App.OpenAtLogin())
 		return
 	}
-	enabled := a.prefs.openAtLogin
-	a.prefs.busy, a.prefs.errorText = true, ""
+	enabled := a.prefs.openAtLogin.Peek()
+	a.prefs.busy = true
+	a.prefs.errorText.Set("")
 	go func() {
 		err := mygo.App.SetOpenAtLogin(enabled)
 		actual := mygo.App.OpenAtLogin()
 		mygo.RunOnMain(func() {
 			a.prefs.busy = false
-			a.prefs.openAtLogin = actual
+			a.prefs.openAtLogin.Set(actual)
 			if err != nil {
-				a.prefs.errorText = "无法更改开机启动，请在系统设置中检查登录项。"
+				a.prefs.errorText.Set("无法更改开机启动，请在系统设置中检查登录项。")
 				log.Printf("更改开机启动失败：%v", err)
 			}
-			a.invalidateSettings()
 		})
 	}()
-}
-
-func (a *app) invalidateSettings() {
-	if a.settingsWindow != nil {
-		a.settingsWindow.Invalidate()
-	}
 }
