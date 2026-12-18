@@ -26,6 +26,9 @@ type app struct {
 	configWrites sync.WaitGroup
 	prefs        preferences
 	quitting     bool
+	// closeAsking 显示关闭确认框，closeTarget 是待确认关闭的会话。
+	closeAsking *ui.Signal[bool]
+	closeTarget *ui.Signal[uint64]
 }
 
 func newApp() *app {
@@ -38,6 +41,9 @@ func newApp() *app {
 		theme:    ui.NewSignal[*terminal.Theme](nil),
 		config:   ui.NewSignal(config.Default()),
 		prefs:    newPreferences(),
+		// 关闭确认不跨越面板的收起与展开。
+		closeAsking: ui.NewSignal(false),
+		closeTarget: ui.NewSignal[uint64](0),
 	}
 }
 

@@ -1,11 +1,13 @@
 package app
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -24,6 +26,8 @@ type session struct {
 	id      uint64
 	term    *terminal.Terminal
 	caption *ui.Signal[tabName]
+	// startDir 是会上报目录的 shell 的启动目录，终端首次上报目录或标题后清空。
+	startDir string
 }
 
 func newSessionState(id uint64) *session {
@@ -39,7 +43,13 @@ const (
 
 // refreshName 在主线程读取插件的最新状态，迟到的通知不会覆盖新目录。
 func (s *session) refreshName() {
-	if dir := s.term.Dir(); dir != "" {
+	dir := s.term.Dir()
+	title := strings.Join(strings.Fields(s.term.Title()), " ")
+	// shell 到首个提示符才上报目录，此前沿用启动目录，避免新标签先显示默认名称。
+	if dir != "" || title != "" {
+		s.startDir = ""
+	}
+	if dir = cmp.Or(dir, s.startDir); dir != "" {
 		label := filepath.Base(dir)
 		if home, err := os.UserHomeDir(); err == nil && filepath.Clean(dir) == filepath.Clean(home) {
 			label = "~"
@@ -47,8 +57,17 @@ func (s *session) refreshName() {
 		s.caption.Set(tabName{label, dir})
 		return
 	}
-	title := strings.Join(strings.Fields(s.term.Title()), " ")
 	s.caption.Set(tabName{title, title})
+}
+
+// shellReportsDir 报告默认 shell 是否为插件 ShellIntegration 会上报目录的本地 zsh。
+// 规则与插件一致：使用 $SHELL，未设置时 macOS 为 /bin/zsh。
+func shellReportsDir() bool {
+	shell := os.Getenv("SHELL")
+	if shell == "" && runtime.GOOS == "darwin" {
+		shell = "/bin/zsh"
+	}
+	return runtime.GOOS != "windows" && filepath.Base(shell) == "zsh"
 }
 
 func (n tabName) at(index int) tabName {
@@ -84,6 +103,11 @@ func (a *app) terminalOptions(id uint64) terminal.Options {
 		ShellIntegration: true,
 		OnTitle:          refresh,
 		OnDirChange:      refresh,
+		// 插件自带的编辑项之后附加会话命令，与标签栏右键菜单一致。
+		ContextMenu: func(m *ui.Menu) {
+			m.Separator()
+			a.sessionMenu(m, id)
+		},
 		OnExit: func(code int) {
 			mygo.App.WhenReady(func() { a.sessionExited(id, code) })
 		},
@@ -102,6 +126,11 @@ func (a *app) newSession() {
 		return
 	}
 	s.term = term
+	// 插件在未指定目录时从用户主目录启动 shell。
+	if home, err := os.UserHomeDir(); err == nil && shellReportsDir() {
+		s.startDir = home
+		s.refreshName()
+	}
 	a.sessions.Set(append(slices.Clone(a.sessions.Peek()), s))
 	a.selectSession(s.id)
 }
@@ -127,6 +156,9 @@ func (a *app) closeSession(id uint64) {
 	if i < 0 {
 		return
 	}
+	if a.closeTarget.Peek() == id {
+		a.closeAsking.Set(false)
+	}
 	s := a.sessions.Peek()[i]
 	// 先移除身份，忽略 Close 引发或已经排队的退出回调。
 	rest := slices.Delete(slices.Clone(a.sessions.Peek()), i, i+1)
@@ -143,6 +175,22 @@ func (a *app) closeSession(id uint64) {
 			log.Printf("关闭终端失败：%v", err)
 		}
 	}
+}
+
+// requestCloseSession 处理用户发起的关闭。shell 通过 OSC 133 报告有命令在运行时先请求确认；
+// 未报告状态的 shell 直接关闭。
+func (a *app) requestCloseSession(id uint64) {
+	i := a.sessionIndex(id)
+	if i < 0 {
+		return
+	}
+	if term := a.sessions.Peek()[i].term; term != nil &&
+		term.ShellStatus().Phase == terminal.ShellRunning {
+		a.closeTarget.Set(id)
+		a.closeAsking.Set(true)
+		return
+	}
+	a.closeSession(id)
 }
 
 func (a *app) refreshSession(id uint64) {

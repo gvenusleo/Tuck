@@ -2,8 +2,6 @@ package app
 
 import (
 	"math"
-	"strconv"
-	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -59,13 +57,10 @@ func (p *preferences) appearanceFields() {
 	})
 	var numbers []ui.Element
 	ui.Field("终端字号", func() {
-		// NumberInput 会按步长舍入初值。保留配置的小数位，增减仍为 1 DIP。
-		step := "1"
-		if _, fraction, ok := strings.Cut(p.fontSize.Peek(), "."); ok {
-			step += "." + strings.Repeat("0", len(fraction))
-		}
-		input := ui.DecimalInput(p.fontSize, strconv.Itoa(config.MinFontSize), strconv.Itoa(config.MaxFontSize), step)
-		numbers = append(numbers, input.Style(s.Width(100)).OnChange(p.save))
+		// 保留配置与输入的小数位，增减仍为 1 DIP。
+		input := ui.NumberInput(p.fontSize, config.MinFontSize, config.MaxFontSize, 1,
+			ui.NumberInputOptions{KeepPrecision: true})
+		numbers = append(numbers, input.OnChange(p.save))
 	})
 	ui.Field("标签栏位置", func() {
 		ui.Segmented(p.tabPosition, "上方", "下方").Style(s.AlignSelf(s.Start)).OnChange(p.save)
@@ -73,7 +68,7 @@ func (p *preferences) appearanceFields() {
 	dimension := func(label string, value *ui.Signal[float64]) {
 		ui.Field(label, func() {
 			input := ui.NumberInput(value, 1, math.MaxFloat64, 10)
-			numbers = append(numbers, input.Style(s.Width(100)).OnChange(p.save))
+			numbers = append(numbers, input.OnChange(p.save))
 		})
 	}
 	dimension("面板宽度（DIP）", p.width)

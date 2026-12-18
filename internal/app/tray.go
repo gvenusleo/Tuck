@@ -42,12 +42,15 @@ func (a *app) ready() {
 		a.fail("无法创建托盘图标", err)
 		return
 	}
+	// 菜单栏项只有图标，读屏需要单独的名称。
+	a.tray.SetAccessibilityLabel("Tuck")
 	if err := mygo.GlobalShortcut.Register(toggleShortcut, a.toggle); err != nil {
 		log.Printf("注册 Option+空格快捷键失败：%v", err)
 	}
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "打开 Tuck", Click: func(*mygo.MenuItem, *mygo.Window) { a.show() }},
-		{Label: "设置", Click: func(*mygo.MenuItem, *mygo.Window) { a.showSettings() }},
+		// 快捷键与面板内的 ⌘, 一致；右键菜单只在弹出期间设置，不占用全局按键。
+		{Label: "设置…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) { a.showSettings() }},
 		mygo.Separator(),
 		{Label: "退出 Tuck", Role: mygo.RoleQuit},
 	})
@@ -71,7 +74,7 @@ func (a *app) closeFromMenu(w *mygo.Window) {
 		w = a.panel
 	}
 	if w != nil && w == a.panel {
-		a.closeSession(a.activeID.Peek())
+		a.requestCloseSession(a.activeID.Peek())
 	} else if w != nil {
 		w.Close()
 	}
@@ -118,6 +121,8 @@ func (a *app) show() {
 	})
 	a.panel = panel
 	panel.OnClosed(func() {
+		// 收起面板即放弃未完成的关闭确认，下次展开不再弹出。
+		a.closeAsking.Set(false)
 		if a.panel == panel {
 			a.panel = nil
 		}
