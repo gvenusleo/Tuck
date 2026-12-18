@@ -3,7 +3,6 @@ package app
 import (
 	"log"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -23,7 +22,7 @@ type preferences struct {
 	tab            *ui.Signal[int]
 	theme          *ui.Signal[string]
 	fontChoice     *ui.Signal[string]
-	fontSize       *ui.Signal[string]
+	fontSize       *ui.Signal[float64]
 	tabPosition    *ui.Signal[int]
 	width          *ui.Signal[float64]
 	height         *ui.Signal[float64]
@@ -48,7 +47,7 @@ func newPreferences() preferences {
 		tab:            ui.NewSignal(0),
 		theme:          ui.NewSignal(""),
 		fontChoice:     ui.NewSignal(""),
-		fontSize:       ui.NewSignal(""),
+		fontSize:       ui.NewSignal(0.0),
 		tabPosition:    ui.NewSignal(0),
 		width:          ui.NewSignal(0.0),
 		height:         ui.NewSignal(0.0),
@@ -157,7 +156,7 @@ func fontChoices(families []ui.FontFamily) ([]string, map[string]bool) {
 
 func (p *preferences) resetDraft(c config.Config) {
 	p.theme.Set(c.Theme)
-	p.fontSize.Set(strconv.FormatFloat(c.FontSize, 'f', -1, 64))
+	p.fontSize.Set(c.FontSize)
 	p.width.Set(c.Width)
 	p.height.Set(c.Height)
 	p.tabPosition.Set(tabPositionIndex(c.TabPosition))
@@ -174,12 +173,10 @@ func (p *preferences) draft() config.Config {
 	if font == systemFontLabel {
 		font = config.SystemFont
 	}
-	// DecimalInput 只提交范围内的十进制数。
-	size, _ := strconv.ParseFloat(p.fontSize.Peek(), 64)
 	return config.Config{
 		Theme:       p.theme.Peek(),
 		Font:        font,
-		FontSize:    size,
+		FontSize:    p.fontSize.Peek(),
 		Width:       p.width.Peek(),
 		Height:      p.height.Peek(),
 		TabPosition: tabPositionFor(p.tabPosition.Peek()),

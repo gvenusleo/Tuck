@@ -112,7 +112,7 @@ func (a *app) sessionMenu(m *ui.Menu, target uint64) {
 	sessions := a.sessions.Peek()
 	m.Item("新建标签页").Shortcut(ui.Cmd, ui.KeyT).OnClick(a.newSession)
 	m.Item("关闭标签页").Shortcut(ui.Cmd, ui.KeyW).Disabled(a.sessionIndex(target) < 0).
-		OnClick(func() { a.closeSession(target) })
+		OnClick(func() { a.requestCloseSession(target) })
 	m.Item("上一个标签页").Shortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft).Disabled(len(sessions) < 2).
 		OnClick(func() { a.stepSession(-1) })
 	m.Item("下一个标签页").Shortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight).Disabled(len(sessions) < 2).

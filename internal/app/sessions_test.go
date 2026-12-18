@@ -3,6 +3,7 @@ package app
 import (
 	"io"
 	"net"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -263,6 +264,107 @@ func TestTabsView(t *testing.T) {
 			checkSignals(t, tt)
 		})
 	}
+}
+
+func TestSessionStartDir(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := appWithSessions(1, 2)
+	for _, s := range a.sessions.Peek() {
+		s.term, _ = testTerminal(t, a, s.id)
+	}
+	s := a.sessions.Peek()[1]
+	s.startDir = home
+	s.refreshName()
+	a.selectSession(2)
+	tt := ui.NewTester(a.view, 720, 420)
+	defer tt.Close()
+	// 标签栏挂载时和每秒核对时，shell 均尚未上报目录。
+	tt.Advance(time.Second)
+	if !tt.HasText("~") || tt.HasText("终端 2") {
+		t.Fatalf("new tab showed the default name before its shell reported: %v", tt.Texts())
+	}
+	feedTerminal(s.term, "\x1b]7;file:///tmp/project\x07")
+	tt.Frame()
+	if !tt.HasText("project") {
+		t.Fatalf("reported directory did not rename the tab: %v", tt.Texts())
+	}
+	feedTerminal(s.term, "\x1b]7;\x07")
+	tt.Advance(time.Second)
+	if !tt.HasText("终端 2") {
+		t.Fatalf("start directory outlived the shell's report: %v", tt.Texts())
+	}
+	checkSignals(t, tt)
+}
+
+func TestCloseRunningSession(t *testing.T) {
+	a := appWithSessions(1, 2, 3)
+	for _, s := range a.sessions.Peek() {
+		s.term, _ = testTerminal(t, a, s.id)
+	}
+	const prompt, command, done = "\x1b]133;A\x07\x1b]133;B\x07", "\x1b]133;C\x07", "\x1b]133;D;0\x07"
+	sessions := a.sessions.Peek()
+	feedTerminal(sessions[0].term, prompt+command)
+	feedTerminal(sessions[1].term, prompt+command+done+prompt)
+	a.selectSession(1)
+	tt := ui.NewTester(a.view, 720, 420)
+	defer tt.Close()
+	const title = "要关闭这个标签页吗？"
+	tt.Key(ui.Cmd, ui.KeyW)
+	if len(a.sessions.Peek()) != 3 || !tt.HasText(title) || !tt.HasText("“终端 1”中仍有命令在运行") {
+		t.Fatalf("closing a running session did not ask first: %v", tt.Texts())
+	}
+	if err := tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.sessions.Peek()) != 3 || tt.HasText(title) || !tt.Focused("当前终端") {
+		t.Fatal("cancel closed the session or lost the terminal focus")
+	}
+	tt.Key(ui.Cmd, ui.KeyW)
+	if err := tt.Click("关闭"); err != nil {
+		t.Fatal(err)
+	}
+	if a.sessionIndex(1) >= 0 || a.activeID.Peek() != 2 || tt.HasText(title) || !tt.Focused("当前终端") {
+		t.Fatal("confirming did not close the running session")
+	}
+	// 命令结束后回到提示符，关闭不再确认。
+	tt.Key(ui.Cmd, ui.KeyW)
+	if a.sessionIndex(2) >= 0 || tt.HasText(title) {
+		t.Fatal("closing an idle session asked for confirmation")
+	}
+	// 待确认的会话自行退出时收起确认框。
+	feedTerminal(a.sessions.Peek()[0].term, prompt+command)
+	tt.Key(ui.Cmd, ui.KeyW)
+	a.sessionExited(3, 0)
+	tt.Frame()
+	if a.closeAsking.Peek() || tt.HasText(title) {
+		t.Fatal("confirmation outlived its session")
+	}
+	checkSignals(t, tt)
+}
+
+func TestTerminalSessionMenu(t *testing.T) {
+	a := appWithSessions(1, 2)
+	for _, s := range a.sessions.Peek() {
+		s.term, _ = testTerminal(t, a, s.id)
+	}
+	a.selectSession(1)
+	tt := ui.NewTester(a.view, 720, 420)
+	defer tt.Close()
+	tt.SetSystemMenus(true)
+	if err := tt.RightClick("当前终端"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("下一个标签页"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.activeID.Peek() != 2 || !tt.Focused("当前终端") {
+		t.Fatal("terminal context menu did not switch sessions")
+	}
+	checkSignals(t, tt)
 }
 
 // checkSignals 确认视图没有只读一次的信号、不再运行的副作用或在绑定中写入的信号。
