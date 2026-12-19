@@ -13,10 +13,10 @@ import (
 	"path/filepath"
 )
 
-// 图标只有一套配色：白色底板配主题色的小写 t。
+// 图标只有一套配色：纯白底板配主题色单色 45° 斜切 T。
 const (
 	plateColor = 0xFFFFFF
-	markColor  = 0x2177B8
+	markColor  = 0x5976BA
 )
 
 func rgb(v uint32) color.RGBA { return color.RGBA{uint8(v >> 16), uint8(v >> 8), uint8(v), 255} }

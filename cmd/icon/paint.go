@@ -24,27 +24,12 @@ func newCanvas() *canvas {
 	}
 }
 
-// trace 把轮廓加进光栅器。逆时针的轮廓与顺时针相抵，可用于挖孔。
-func (c *canvas) trace(b builder) {
-	c.z.MoveTo(float32(b.start.x), float32(b.start.y))
-	for _, s := range b.seg {
-		a := s.args
-		switch s.op {
-		case 'L':
-			c.z.LineTo(float32(a[0]), float32(a[1]))
-		case 'Q':
-			c.z.QuadTo(float32(a[0]), float32(a[1]), float32(a[2]), float32(a[3]))
-		case 'C':
-			c.z.CubeTo(float32(a[0]), float32(a[1]), float32(a[2]), float32(a[3]), float32(a[4]), float32(a[5]))
-		}
-	}
-	c.z.ClosePath()
-}
-
-// fill 用 src 填充轮廓。
-func (c *canvas) fill(src image.Image, b builder) {
+// fill 用 src 填充一个或多个轮廓。
+func (c *canvas) fill(src image.Image, parts ...builder) {
 	c.z.Reset(size, size)
-	c.trace(b)
+	for _, b := range parts {
+		b.trace(c.z)
+	}
 	c.z.Draw(c.img, c.img.Bounds(), src, image.Point{})
 }
 
@@ -52,7 +37,7 @@ func (c *canvas) fill(src image.Image, b builder) {
 func (c *canvas) mask(b builder) *image.Alpha {
 	m := image.NewAlpha(c.img.Bounds())
 	c.z.Reset(size, size)
-	c.trace(b)
+	b.trace(c.z)
 	c.z.Draw(m, m.Bounds(), image.NewUniform(color.Alpha{255}), image.Point{})
 	return m
 }
@@ -102,36 +87,18 @@ func box(dst, src []float32, n, r, stride, lines, lineStride int) {
 	}
 }
 
-// pixels 是由函数逐点给出颜色的图，用作渐变的来源。
-type pixels func(x, y int) color.Color
-
-func (pixels) ColorModel() color.Model   { return color.RGBAModel }
-func (pixels) Bounds() image.Rectangle   { return image.Rect(0, 0, size, size) }
-func (p pixels) At(x, y int) color.Color { return p(x, y) }
-
-// plate 画白色底板：落在背景上的软影与顶部一层极淡的柔光。底板 824 见方，
-// 四周各留 100 像素，是 macOS 图标的规格。
+// plate 画纯白底板配中性双层软影，无内描边。底板 824 见方，四周各留 100 像素，
+// 是 macOS 图标的规格。
 func (c *canvas) plate(fill color.RGBA) {
 	body := squirclePath(size/2, size/2, 412)
-	c.shade(color.NRGBA{0x2B, 0x2B, 0x3A, 46}, 0, 14, 10, body)
+	c.shade(color.NRGBA{0, 0, 0, 18}, 0, 4, 4, body)
+	c.shade(color.NRGBA{0, 0, 0, 30}, 0, 14, 16, body)
 	c.fill(image.NewUniform(fill), body)
-	c.fill(pixels(func(_, y int) color.Color {
-		return color.NRGBA{255, 255, 255, uint8(56 * max(0, 1-float64(y-100)/494))}
-	}), body)
 }
 
-// mark 画小写 t：先投一层与主体同色的软影，再填充主题色。图形按包围盒严格
-// 居中于底板，不另作光学偏移。
+// mark 用纯平单色画瑞士极简 45° 斜切 T，不加图形外阴影。
 func (c *canvas) mark(fill color.RGBA) {
-	m := centered(markPath(), size/2, size/2)
-	c.shade(color.NRGBA{fill.R, fill.G, fill.B, 40}, 0, 12, 12, m)
-	c.fill(image.NewUniform(fill), m)
-}
-
-// centered 平移轮廓，使包围盒中心落在 (cx, cy)。
-func centered(b builder, cx, cy float64) builder {
-	minX, minY, maxX, maxY := b.bounds()
-	return b.scale(1, 1, cx-(minX+maxX)/2, cy-(minY+maxY)/2)
+	c.fill(image.NewUniform(fill), markPaths()...)
 }
 
 // squirclePath 把超椭圆轮廓转成可填充的路径。

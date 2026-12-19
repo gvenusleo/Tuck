@@ -1,6 +1,10 @@
 package main
 
-import "math"
+import (
+	"math"
+
+	"golang.org/x/image/vector"
+)
 
 // pt 是画布上的一点，坐标单位为像素，原点在左上角。
 type pt struct{ x, y float64 }
@@ -23,72 +27,41 @@ func squircle(cx, cy, r float64) poly {
 	return p
 }
 
-// path 记录一条轮廓，保留曲线段，交给光栅器自行细分。
-type path []segment
-
-// segment 是一段轮廓：起点已由上段终点给出。
-type segment struct {
-	op   byte // 'L' 直线、'Q' 二次曲线、'C' 三次曲线
-	args [6]float64
-}
-
-// builder 保存轮廓的起点和曲线段。
+// builder 保存闭合多边形轮廓的起点与后续顶点。
 type builder struct {
 	start pt
-	seg   path
+	seg   []pt
 }
 
 func (b *builder) line(x, y float64) {
-	b.seg = append(b.seg, segment{op: 'L', args: [6]float64{x, y}})
+	b.seg = append(b.seg, pt{x, y})
 }
 
-func (b *builder) quad(cx, cy, x, y float64) {
-	b.seg = append(b.seg, segment{op: 'Q', args: [6]float64{cx, cy, x, y}})
-}
-
-func (b *builder) cube(c1x, c1y, c2x, c2y, x, y float64) {
-	b.seg = append(b.seg, segment{op: 'C', args: [6]float64{c1x, c1y, c2x, c2y, x, y}})
+// trace 把轮廓加进光栅器。逆时针的轮廓与顺时针相抵，可用于挖孔。
+func (b builder) trace(z *vector.Rasterizer) {
+	z.MoveTo(float32(b.start.x), float32(b.start.y))
+	for _, p := range b.seg {
+		z.LineTo(float32(p.x), float32(p.y))
+	}
+	z.ClosePath()
 }
 
 // scale 返回缩放并平移到目标框内的轮廓。
 func (b builder) scale(sx, sy, dx, dy float64) builder {
-	move := func(x, y float64) (float64, float64) { return x*sx + dx, y*sy + dy }
-	startX, startY := move(b.start.x, b.start.y)
-	out := builder{start: pt{startX, startY}}
-	for _, s := range b.seg {
-		var q segment
-		q.op = s.op
-		n := 1
-		switch s.op {
-		case 'Q':
-			n = 2
-		case 'C':
-			n = 3
-		}
-		for i := 0; i < n; i++ {
-			q.args[2*i], q.args[2*i+1] = move(s.args[2*i], s.args[2*i+1])
-		}
-		out.seg = append(out.seg, q)
+	move := func(x, y float64) pt { return pt{x*sx + dx, y*sy + dy} }
+	out := builder{start: move(b.start.x, b.start.y), seg: make([]pt, len(b.seg))}
+	for i, p := range b.seg {
+		out.seg[i] = move(p.x, p.y)
 	}
 	return out
 }
 
-// bounds 返回轮廓控制点的包围盒，用于把图形放进画布。
+// bounds 返回轮廓顶点的包围盒，用于把图形放进画布。
 func (b builder) bounds() (minX, minY, maxX, maxY float64) {
 	minX, minY, maxX, maxY = b.start.x, b.start.y, b.start.x, b.start.y
-	for _, s := range b.seg {
-		n := 1
-		switch s.op {
-		case 'Q':
-			n = 2
-		case 'C':
-			n = 3
-		}
-		for i := 0; i < n; i++ {
-			x, y := s.args[2*i], s.args[2*i+1]
-			minX, minY = math.Min(minX, x), math.Min(minY, y)
-			maxX, maxY = math.Max(maxX, x), math.Max(maxY, y)
-		}
+	for _, p := range b.seg {
+		minX, minY = math.Min(minX, p.x), math.Min(minY, p.y)
+		maxX, maxY = math.Max(maxX, p.x), math.Max(maxY, p.y)
 	}
 	return minX, minY, maxX, maxY
 }
