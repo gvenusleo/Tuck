@@ -2,8 +2,10 @@ package app
 
 import (
 	_ "embed"
+	"fmt"
 	"log"
 	"runtime"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -47,25 +49,68 @@ func (a *app) ready() {
 	if err := mygo.GlobalShortcut.Register(toggleShortcut, a.toggle); err != nil {
 		log.Printf("注册 Option+空格快捷键失败：%v", err)
 	}
-	menu := mygo.NewMenu([]*mygo.MenuItem{
-		{Label: "打开 Tuck", Click: func(*mygo.MenuItem, *mygo.Window) { a.show() }},
-		// 快捷键与面板内的 ⌘, 一致；右键菜单只在弹出期间设置，不占用全局按键。
-		{Label: "设置…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) { a.showSettings() }},
-		mygo.Separator(),
-		{Label: "退出 Tuck", Role: mygo.RoleQuit},
-	})
 	if runtime.GOOS == "linux" {
-		a.tray.SetMenu(menu)
+		a.tray.SetMenu(a.trayMenu(false))
+		a.tray.OnMenuWillOpen(func() { a.tray.SetMenu(a.trayMenu(a.panel != nil)) })
 		return
 	}
 	a.tray.OnClick(a.toggle)
 	a.tray.OnRightClick(func() {
 		a.hide()
 		// macOS 设置常驻菜单会接管左键点击，因此只在右键弹出期间设置。
-		a.tray.SetMenu(menu)
+		a.tray.SetMenu(a.trayMenu(false))
 		defer a.tray.SetMenu(nil)
 		a.tray.PopUpMenu()
 	})
+}
+
+func (a *app) trayMenu(panelOpen bool) *mygo.Menu {
+	toggle := &mygo.MenuItem{
+		ID:    "toggle",
+		Label: "打开 Tuck",
+		Click: func(*mygo.MenuItem, *mygo.Window) { a.show() },
+	}
+	if panelOpen {
+		toggle.Label = "收起 Tuck"
+		toggle.Click = func(*mygo.MenuItem, *mygo.Window) { a.hide() }
+	}
+	items := []*mygo.MenuItem{toggle}
+	if sessions := a.sessions.Peek(); len(sessions) > 1 {
+		items = append(items, mygo.Separator())
+		activeID := a.activeID.Peek()
+		for i, sess := range sessions {
+			id := sess.id
+			label := sess.menuLabel(i)
+			if runtime.GOOS == "windows" {
+				// Win32 原生菜单将 & 视为助记符前缀，展示会话名时需转义。
+				label = strings.ReplaceAll(label, "&", "&&")
+			}
+			items = append(items, &mygo.MenuItem{
+				ID:      fmt.Sprintf("session-%d", id),
+				Label:   label,
+				Type:    mygo.MenuItemRadio,
+				Checked: id == activeID,
+				Click:   func(*mygo.MenuItem, *mygo.Window) { a.openSession(id) },
+			})
+		}
+		items = append(items, mygo.Separator())
+	}
+	items = append(items,
+		// 快捷键与面板内的 ⌘, 一致；右键菜单只在弹出期间设置，不占用全局按键。
+		&mygo.MenuItem{
+			ID:          "settings",
+			Label:       "设置…",
+			Accelerator: "CmdOrCtrl+,",
+			Click:       func(*mygo.MenuItem, *mygo.Window) { a.showSettings() },
+		},
+		mygo.Separator(),
+		&mygo.MenuItem{
+			ID:    "quit",
+			Label: "退出 Tuck",
+			Role:  mygo.RoleQuit,
+		},
+	)
+	return mygo.NewMenu(items)
 }
 
 func (a *app) closeFromMenu(w *mygo.Window) {

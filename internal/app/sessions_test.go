@@ -16,10 +16,18 @@ import (
 )
 
 func TestTerminalFontFallback(t *testing.T) {
+	c := config.Default()
+	if terminalFont(c).Antialiased {
+		t.Fatal("default terminal font disabled font smoothing")
+	}
+	c.FontSmoothing = false
+	if !terminalFont(c).Antialiased {
+		t.Fatal("disabling font smoothing did not set Antialiased")
+	}
 	if runtime.GOOS != "darwin" {
 		t.Skip("checks Core Text font resolution")
 	}
-	c := config.Default()
+	c = config.Default()
 	c.Font = "Tuck Test Missing Font 982b6f"
 	font := terminalFont(c)
 	fallback := ui.Shape("Wi", ui.Font{Family: font.Family, Size: font.Size})
@@ -365,6 +373,78 @@ func TestTerminalSessionMenu(t *testing.T) {
 		t.Fatal("terminal context menu did not switch sessions")
 	}
 	checkSignals(t, tt)
+}
+
+func TestTerminalCopyVisibleOnly(t *testing.T) {
+	a := appWithSessions(1)
+	term, _ := testTerminal(t, a, 1)
+	a.sessions.Peek()[0].term = term
+	a.selectSession(1)
+	tt := ui.NewTester(a.view, 720, 420)
+	defer tt.Close()
+	feedTerminal(term, "\x1b[8m**\x1b[28mhello\x1b[8m**\x1b[0m")
+	tt.Frame()
+	tt.Command("selectAll")
+	tt.Command("copy")
+	if got := strings.TrimSpace(tt.Clipboard()); got != "hello" {
+		t.Fatalf("copied text = %q; want %q without concealed SGR 8 characters", got, "hello")
+	}
+	checkSignals(t, tt)
+}
+
+func TestTrayMenu(t *testing.T) {
+	a := appWithSessions(1)
+	a.selectSession(1)
+	closed := a.trayMenu(false)
+	if closed.ItemByID("toggle").Label != "打开 Tuck" || closed.ItemByID("session-1") != nil {
+		t.Fatalf("single-session closed tray menu unexpected: %v", closed.Items())
+	}
+	if open := a.trayMenu(true); open.ItemByID("toggle").Label != "收起 Tuck" {
+		t.Fatalf("open tray menu toggle label = %q; want 收起 Tuck", open.ItemByID("toggle").Label)
+	}
+
+	a = appWithSessions(1, 2)
+	for _, s := range a.sessions.Peek() {
+		s.term, _ = testTerminal(t, a, s.id)
+	}
+	a.selectSession(1)
+	feedTerminal(a.sessions.Peek()[0].term, "\x1b]7;file:///tmp/my%0Aproject\x07")
+	feedTerminal(a.sessions.Peek()[1].term, "\x1b]2;"+strings.Repeat("x", maxMenuNameRunes+10)+"\x07")
+	menu := a.trayMenu(false)
+	first := menu.ItemByID("session-1")
+	second := menu.ItemByID("session-2")
+	if first == nil || second == nil {
+		t.Fatalf("multi-session tray menu missing session items: %v", menu.Items())
+	}
+	if first.Label != "1  my project" || !first.Checked || first.Type != mygo.MenuItemRadio {
+		t.Fatalf("first tray session item = %+v", first)
+	}
+	wantSecond := "2  " + strings.Repeat("x", maxMenuNameRunes-1) + "…"
+	if second.Label != wantSecond || second.Checked || second.Type != mygo.MenuItemRadio {
+		t.Fatalf("second tray session item = %+v; want label %q", second, wantSecond)
+	}
+	// 切换会话时应清除待确认关闭状态。
+	a.closeAsking.Set(true)
+	second.Click(second, nil)
+	if a.activeID.Peek() != 2 || a.focusID.Peek() != 2 || a.closeAsking.Peek() {
+		t.Fatalf("clicking tray session item selected active=%d focus=%d asking=%v; want 2, 2, false",
+			a.activeID.Peek(), a.focusID.Peek(), a.closeAsking.Peek())
+	}
+	// 菜单弹出期间会话退出后，点击过期的菜单项不应切走或重建会话。
+	a.closeSession(1)
+	a.closeSession(2)
+	first.Click(first, nil)
+	if len(a.sessions.Peek()) != 0 || a.activeID.Peek() != 0 {
+		t.Fatalf("clicking stale tray session item changed sessions=%d active=%d",
+			len(a.sessions.Peek()), a.activeID.Peek())
+	}
+	// 仅含空白字符的目录名应回退到默认名称。
+	ws := newSessionState(3)
+	ws.term, _ = testTerminal(t, a, 3)
+	feedTerminal(ws.term, "\x1b]7;file:///tmp/%20%20\x07")
+	if got := ws.menuLabel(0); got != "1  终端 1" {
+		t.Fatalf("whitespace directory menuLabel = %q; want %q", got, "1  终端 1")
+	}
 }
 
 // checkSignals 确认视图没有只读一次的信号、不再运行的副作用或在绑定中写入的信号。

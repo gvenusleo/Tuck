@@ -3,6 +3,7 @@ package app
 import (
 	"math"
 	"os"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -42,24 +43,41 @@ func TestPreferences(t *testing.T) {
 	p.setOpenAtLogin = func() { loginChanges++ }
 	tt := ui.NewTester(p.view, settingsWidth, settingsHeight)
 	defer tt.Close()
-	for _, field := range []struct{ label, value string }{
-		{"终端主题", "Catppuccin Latte"},
-		{"终端字体", "Menlo"},
-		{"终端字号", "16"},
-		{"面板宽度（DIP）", "10000"},
-		{"面板高度（DIP）", "8000"},
+	for _, field := range []struct {
+		label, value string
+		noIME        bool
+	}{
+		{"终端主题", "Catppuccin Latte", false},
+		{"终端字体", "Menlo", false},
+		{"终端字号", "16", true},
+		{"面板宽度（DIP）", "10000", true},
+		{"面板高度（DIP）", "8000", true},
 	} {
 		before := changes
 		editField(t, tt, field.label, field.value)
+		if active, off := tt.TextInputActive(); !active || off != field.noIME {
+			t.Fatalf("%s TextInputActive() = (%v, %v); want (true, %v)", field.label, active, off, field.noIME)
+		}
 		if changes == before {
 			t.Fatalf("editing %s did not request a save", field.label)
 		}
+	}
+	wantSmoothing := true
+	if runtime.GOOS == "darwin" {
+		before := changes
+		if err := tt.Click("字体平滑"); err != nil {
+			t.Fatal(err)
+		}
+		if changes == before {
+			t.Fatal("toggling font smoothing did not request a save")
+		}
+		wantSmoothing = false
 	}
 	before := changes
 	if err := tt.Click("下方"); err != nil {
 		t.Fatal(err)
 	}
-	want := config.Config{Theme: "Catppuccin Latte", Font: "Menlo", FontSize: 16, Width: 10000, Height: 8000, TabPosition: config.TabsBottom}
+	want := config.Config{Theme: "Catppuccin Latte", Font: "Menlo", FontSize: 16, FontSmoothing: wantSmoothing, Width: 10000, Height: 8000, TabPosition: config.TabsBottom}
 	if p.draft() != want || changes == before {
 		t.Fatalf("preferences = %+v, changes = %d; want %+v and a save request", p.draft(), changes, want)
 	}
@@ -321,6 +339,23 @@ func TestPreferencesSaveFailure(t *testing.T) {
 		}
 		checkSignals(t, tt)
 	})
+	if runtime.GOOS == "darwin" {
+		t.Run("字体平滑", func(t *testing.T) {
+			a := newApp()
+			a.prefs.save = func() { a.prefs.saving = true }
+			tt := ui.NewTester(a.prefs.view, settingsWidth, settingsHeight)
+			defer tt.Close()
+			if err := tt.Click("字体平滑"); err != nil {
+				t.Fatal(err)
+			}
+			a.finishPreferencesSave(a.prefs.draft(), nil, os.ErrPermission)
+			tt.Frame()
+			if !a.prefs.draft().FontSmoothing || a.prefs.errorText.Peek() == "" {
+				t.Fatal("failed save did not restore font smoothing")
+			}
+			checkSignals(t, tt)
+		})
+	}
 }
 
 func TestPanelSize(t *testing.T) {

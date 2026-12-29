@@ -13,7 +13,7 @@ import (
 
 const (
 	settingsWidth   = 520
-	settingsHeight  = 400
+	settingsHeight  = 440
 	systemFontLabel = "系统等宽字体"
 )
 
@@ -23,6 +23,7 @@ type preferences struct {
 	theme          *ui.Signal[string]
 	fontChoice     *ui.Signal[string]
 	fontSize       *ui.Signal[float64]
+	fontSmoothing  *ui.Signal[bool]
 	tabPosition    *ui.Signal[int]
 	width          *ui.Signal[float64]
 	height         *ui.Signal[float64]
@@ -48,6 +49,7 @@ func newPreferences() preferences {
 		theme:          ui.NewSignal(""),
 		fontChoice:     ui.NewSignal(""),
 		fontSize:       ui.NewSignal(0.0),
+		fontSmoothing:  ui.NewSignal(true),
 		tabPosition:    ui.NewSignal(0),
 		width:          ui.NewSignal(0.0),
 		height:         ui.NewSignal(0.0),
@@ -157,6 +159,7 @@ func fontChoices(families []ui.FontFamily) ([]string, map[string]bool) {
 func (p *preferences) resetDraft(c config.Config) {
 	p.theme.Set(c.Theme)
 	p.fontSize.Set(c.FontSize)
+	p.fontSmoothing.Set(c.FontSmoothing)
 	p.width.Set(c.Width)
 	p.height.Set(c.Height)
 	p.tabPosition.Set(tabPositionIndex(c.TabPosition))
@@ -174,12 +177,13 @@ func (p *preferences) draft() config.Config {
 		font = config.SystemFont
 	}
 	return config.Config{
-		Theme:       p.theme.Peek(),
-		Font:        font,
-		FontSize:    p.fontSize.Peek(),
-		Width:       p.width.Peek(),
-		Height:      p.height.Peek(),
-		TabPosition: tabPositionFor(p.tabPosition.Peek()),
+		Theme:         p.theme.Peek(),
+		Font:          font,
+		FontSize:      p.fontSize.Peek(),
+		FontSmoothing: p.fontSmoothing.Peek(),
+		Width:         p.width.Peek(),
+		Height:        p.height.Peek(),
+		TabPosition:   tabPositionFor(p.tabPosition.Peek()),
 	}
 }
 
@@ -289,7 +293,7 @@ func (a *app) finishPreferencesSave(next config.Config, theme *terminal.Theme, e
 		a.config.Set(next)
 		a.theme.Set(theme)
 		for _, s := range a.sessions.Peek() {
-			if next.Font != previous.Font || next.FontSize != previous.FontSize {
+			if terminalFontChanged(previous, next) {
 				s.term.SetFont(terminalFont(next))
 			}
 			if next.Theme != previous.Theme {

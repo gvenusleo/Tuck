@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"runtime"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -57,17 +58,24 @@ func (p *preferences) appearanceFields() {
 	})
 	var numbers []ui.Element
 	ui.Field("终端字号", func() {
-		// 保留配置与输入的小数位，增减仍为 1 DIP。
+		// 保留配置与输入的小数位，增减仍为 1 DIP；禁用输入法组字以便直接输入数字与小数点。
 		input := ui.NumberInput(p.fontSize, config.MinFontSize, config.MaxFontSize, 1,
 			ui.NumberInputOptions{KeepPrecision: true})
+		input.Input().InputMethod(false)
 		numbers = append(numbers, input.OnChange(p.save))
 	})
+	if runtime.GOOS == "darwin" {
+		ui.Field("字体平滑", func() {
+			ui.Switch(p.fontSmoothing, "").OnChange(p.save)
+		})
+	}
 	ui.Field("标签栏位置", func() {
 		ui.Segmented(p.tabPosition, "上方", "下方").Style(s.AlignSelf(s.Start)).OnChange(p.save)
 	})
 	dimension := func(label string, value *ui.Signal[float64]) {
 		ui.Field(label, func() {
 			input := ui.NumberInput(value, 1, math.MaxFloat64, 10)
+			input.Input().InputMethod(false)
 			numbers = append(numbers, input.OnChange(p.save))
 		})
 	}

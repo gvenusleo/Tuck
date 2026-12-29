@@ -19,22 +19,24 @@ const (
 )
 
 type Config struct {
-	Theme       string  `json:"terminal_theme"`
-	Font        string  `json:"terminal_font"`
-	FontSize    float64 `json:"terminal_font_size"`
-	Width       float64 `json:"terminal_width"`
-	Height      float64 `json:"terminal_height"`
-	TabPosition string  `json:"terminal_tab_position"`
+	Theme         string  `json:"terminal_theme"`
+	Font          string  `json:"terminal_font"`
+	FontSize      float64 `json:"terminal_font_size"`
+	FontSmoothing bool    `json:"terminal_font_smoothing"`
+	Width         float64 `json:"terminal_width"`
+	Height        float64 `json:"terminal_height"`
+	TabPosition   string  `json:"terminal_tab_position"`
 }
 
 func Default() Config {
 	return Config{
-		Theme:       "Ghostty Default Style Dark",
-		Font:        SystemFont,
-		FontSize:    12,
-		Width:       720,
-		Height:      420,
-		TabPosition: TabsTop,
+		Theme:         "Ghostty Default Style Dark",
+		Font:          SystemFont,
+		FontSize:      12,
+		FontSmoothing: true,
+		Width:         720,
+		Height:        420,
+		TabPosition:   TabsTop,
 	}
 }
 

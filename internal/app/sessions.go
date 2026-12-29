@@ -39,10 +39,14 @@ const (
 	// terminalPaddingY 为负值，表示不留上下内边距。
 	terminalPaddingX = 6
 	terminalPaddingY = -1
+	// maxMenuNameRunes 限制原生菜单中单个会话标题的字符数，避免过长标题撑宽整个菜单。
+	maxMenuNameRunes = 48
 )
 
-// refreshName 在主线程读取插件的最新状态，迟到的通知不会覆盖新目录。
-func (s *session) refreshName() {
+func (s *session) currentName() tabName {
+	if s.term == nil {
+		return s.caption.Peek()
+	}
 	dir := s.term.Dir()
 	title := strings.Join(strings.Fields(s.term.Title()), " ")
 	// shell 到首个提示符才上报目录，此前沿用启动目录，避免新标签先显示默认名称。
@@ -50,14 +54,29 @@ func (s *session) refreshName() {
 		s.startDir = ""
 	}
 	if dir = cmp.Or(dir, s.startDir); dir != "" {
-		label := filepath.Base(dir)
+		label := strings.Join(strings.Fields(filepath.Base(dir)), " ")
 		if home, err := os.UserHomeDir(); err == nil && filepath.Clean(dir) == filepath.Clean(home) {
 			label = "~"
 		}
-		s.caption.Set(tabName{label, dir})
+		return tabName{label, dir}
+	}
+	return tabName{title, title}
+}
+
+// refreshName 在主线程读取插件的最新状态，迟到的通知不会覆盖新目录。
+func (s *session) refreshName() {
+	if s.term == nil {
 		return
 	}
-	s.caption.Set(tabName{title, title})
+	s.caption.Set(s.currentName())
+}
+
+func (s *session) menuLabel(index int) string {
+	name := s.currentName().at(index).label
+	if runes := []rune(name); len(runes) > maxMenuNameRunes {
+		name = string(runes[:maxMenuNameRunes-1]) + "…"
+	}
+	return fmt.Sprintf("%d  %s", index+1, name)
 }
 
 // shellReportsDir 报告默认 shell 是否为插件 ShellIntegration 会上报目录的本地 zsh。
@@ -87,7 +106,17 @@ func terminalFont(c config.Config) terminal.Font {
 	if family != config.SystemFont {
 		family += ", " + config.SystemFont
 	}
-	return terminal.Font{Family: family, Size: float32(c.FontSize)}
+	return terminal.Font{
+		Family:      family,
+		Size:        float32(c.FontSize),
+		Antialiased: !c.FontSmoothing,
+	}
+}
+
+func terminalFontChanged(previous, next config.Config) bool {
+	return next.Font != previous.Font ||
+		next.FontSize != previous.FontSize ||
+		next.FontSmoothing != previous.FontSmoothing
 }
 
 func (a *app) terminalOptions(id uint64) terminal.Options {
@@ -101,8 +130,10 @@ func (a *app) terminalOptions(id uint64) terminal.Options {
 		Font:             terminalFont(a.config.Peek()),
 		Theme:            a.theme.Peek(),
 		ShellIntegration: true,
-		OnTitle:          refresh,
-		OnDirChange:      refresh,
+		// 复制选区时跳过 SGR 8 隐藏文本，确保复制内容与屏幕所见一致。
+		CopyVisibleOnly: true,
+		OnTitle:         refresh,
+		OnDirChange:     refresh,
 		// 插件自带的编辑项之后附加会话命令，与标签栏右键菜单一致。
 		ContextMenu: func(m *ui.Menu) {
 			m.Separator()
@@ -141,6 +172,15 @@ func (a *app) selectSession(id uint64) {
 	}
 	a.activeID.Set(id)
 	a.focusID.Set(id)
+}
+
+func (a *app) openSession(id uint64) {
+	if a.quitting || a.sessionIndex(id) < 0 {
+		return
+	}
+	a.closeAsking.Set(false)
+	a.selectSession(id)
+	a.show()
 }
 
 func (a *app) stepSession(delta int) {
