@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"slices"
 	"time"
 
@@ -119,8 +118,7 @@ func (a *app) sessionMenu(m *ui.Menu, target uint64) {
 		OnClick(func() { a.stepSession(1) })
 	m.Separator()
 	for i, sess := range sessions {
-		name := sess.caption.Peek().at(i).label
-		item := m.Item(fmt.Sprintf("%d  %s", i+1, name)).Checked(sess.id == a.activeID.Peek())
+		item := m.Item(sess.menuLabel(i)).Radio(sess.id == a.activeID.Peek())
 		if i < 8 {
 			item.Shortcut(ui.Cmd, ui.Key1+ui.Key(i))
 		} else if i == len(sessions)-1 {

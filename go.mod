@@ -5,7 +5,7 @@ go 1.27.5
 tool github.com/egoist/mygo/cmd/mygo
 
 require (
-	github.com/egoist/mygo v1.0.0-beta.14.0.20261218055436-803ebeeab94e
+	github.com/egoist/mygo v1.0.0-beta.18.0.20261229020508-b80c8d11e5b5
 	golang.org/x/image v0.49.0
 )
 

@@ -40,7 +40,8 @@ func TestLoad(t *testing.T) {
 		fail bool
 	}{
 		{"missing", "", defaults, false},
-		{"partial", `{"terminal_font_size": 16}`, Config{Theme: defaults.Theme, Font: defaults.Font, FontSize: 16, Width: 720, Height: 420, TabPosition: TabsTop}, false},
+		{"partial", `{"terminal_font_size": 16}`, Config{Theme: defaults.Theme, Font: defaults.Font, FontSize: 16, FontSmoothing: true, Width: 720, Height: 420, TabPosition: TabsTop}, false},
+		{"font smoothing off", `{"terminal_font_smoothing": false}`, Config{Theme: defaults.Theme, Font: defaults.Font, FontSize: 12, FontSmoothing: false, Width: 720, Height: 420, TabPosition: TabsTop}, false},
 		{"saved font", `{"terminal_font": "JetBrainsMono Nerd Font"}`, existing, false},
 		{"invalid tab position", `{"terminal_tab_position": "left"}`, Default(), true},
 		{"malformed", `{"terminal_theme":`, Default(), true},
@@ -70,7 +71,7 @@ func TestLoad(t *testing.T) {
 
 func TestSaveRoundTripAndPreserveOnFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tuck", "config.json")
-	want := Config{Theme: "Catppuccin Latte", Font: "Menlo", FontSize: 16, Width: 10000, Height: 8000, TabPosition: TabsBottom}
+	want := Config{Theme: "Catppuccin Latte", Font: "Menlo", FontSize: 16, FontSmoothing: false, Width: 10000, Height: 8000, TabPosition: TabsBottom}
 	if err := Save(path, want); err != nil {
 		t.Fatal(err)
 	}
